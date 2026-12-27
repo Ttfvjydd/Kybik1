@@ -50,21 +50,6 @@ jobs:
       - name: Install npm dependencies
         run: npm install --no-audit --no-fund
 
-      - name: Ensure Capacitor config exists
-        run: |
-          if [ ! -f "capacitor.config.json" ]; then
-            printf '%s\n' \
-              '{' \
-              '  "appId": "com.kub3d.game",' \
-              '  "appName": "Куб 3D",' \
-              '  "webDir": "dist",' \
-              '  "backgroundColor": "#091a2c",' \
-              '  "android": { "allowMixedContent": false, "captureInput": false, "webContentsDebuggingEnabled": false },' \
-              '  "server": { "androidScheme": "https" }' \
-              '}' \
-              > capacitor.config.json
-          fi
-
       - name: Build web bundle (Vite)
         run: npm run build
 
@@ -99,13 +84,16 @@ jobs:
               local dir="$RES/mipmap-${density}"
               mkdir -p "$dir"
 
+              # Square launcher icon
               convert android-assets/icon.png -resize "${legacy_size}x${legacy_size}" -depth 8 "$dir/ic_launcher.png"
 
+              # Circular launcher icon
               convert android-assets/icon.png -resize "${legacy_size}x${legacy_size}" \
                 \( +clone -alpha extract -threshold 100% -fill black -draw "color 0,0 reset" \
                    -fill white -draw "circle $((legacy_size/2)),$((legacy_size/2)) $((legacy_size/2)),0" \) \
                 -alpha off -compose CopyOpacity -composite -depth 8 "$dir/ic_launcher_round.png"
 
+              # Adaptive icon foreground (safe-zone padded on matching navy background)
               convert -size "${fg_size}x${fg_size}" xc:"#091A2C" \
                 \( android-assets/icon.png -resize "${inner_size}x${inner_size}" \) \
                 -gravity center -composite -depth 8 "$dir/ic_launcher_foreground.png"
@@ -116,8 +104,10 @@ jobs:
             generate_icons xhdpi 96 216
             generate_icons xxhdpi 144 324
             generate_icons xxxhdpi 192 432
+
+            echo "Launcher icons generated."
           else
-            echo "Warning: android-assets/icon.png not found, keeping default icons."
+            echo "Warning: android-assets/icon.png not found, keeping default Capacitor icons."
           fi
 
       - name: Enable hardware acceleration for WebGL
@@ -126,6 +116,7 @@ jobs:
           if ! grep -q 'android:hardwareAccelerated=' "$MANIFEST"; then
             sed -i 's/<application/<application android:hardwareAccelerated="true"/' "$MANIFEST"
           fi
+          grep -n 'application' "$MANIFEST" | head -n 5
 
       - name: Build Debug APK with Gradle
         working-directory: android
@@ -135,6 +126,7 @@ jobs:
 
       - name: Rename and verify APK
         run: |
+          ls -lh android/app/build/outputs/apk/debug/
           cp android/app/build/outputs/apk/debug/app-debug.apk kub-3d-debug.apk
           ls -lh kub-3d-debug.apk
 

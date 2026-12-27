@@ -1,0 +1,14 @@
+{
+  "appId": "com.kub3d.game",
+  "appName": "Куб 3D",
+  "webDir": "dist",
+  "backgroundColor": "#091a2c",
+  "android": {
+    "allowMixedContent": false,
+    "captureInput": false,
+    "webContentsDebuggingEnabled": false
+  },
+  "server": {
+    "androidScheme": "https"
+  }
+}

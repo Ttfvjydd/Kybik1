@@ -1,0 +1,2162 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import {
+  FACE_NORMALS,
+  STICKER_HEX,
+  createSolvedGridPuzzle,
+  formatMoveNotation,
+} from './cubeLogic';
+import {
+  PYR_AXIS_INDEX,
+  PYR_FACE_COLORS,
+  PYR_FACE_NORMALS,
+  PYR_INDEX_AXIS,
+  PYR_RADIUS,
+  PYR_VERTEX_DIRS,
+  PyraminxPieceState,
+  createSolvedPyraminx,
+  formatPyraminxNotation,
+  getPyraminxPieceDefs,
+  isPieceInPyraminxSlice,
+  permuteBary,
+  permuteIndex,
+} from './pyraminxLogic';
+import {
+  CoreMaterialSet,
+  buildCubeCore,
+  buildPyraminxCore,
+  createCoreMaterials,
+  disposeCoreGroup,
+  disposeCoreMaterials,
+} from './coreBuilder';
+import { buildPyraminxPieceBodyGeometry, buildPyraminxStickerGeometry } from './pyraminxGeometry';
+import { computeZoomDistance, TouchPinchTracker } from './touchPinch';
+import {
+  GLASS_USE_TRANSMISSION,
+  attachGlassBodyShader,
+  createGlassDistortionNormalMap,
+  createGlassSoftboxEnvMap,
+} from './opticalGlass';
+import {
+  PbrTextureSet,
+  WoodPbrSet,
+  createBrushedMetalPbrSet,
+  createCarbonPbrSet,
+  createMachinedCorePbrSet,
+  createPolymerPbrSet,
+  createStickerPbrSet,
+  createTileEdgeAoTexture,
+  createWoodPbrSet,
+} from './pbrTextures';
+import {
+  Axis,
+  CubeMove,
+  CubeSize,
+  Direction,
+  FaceKey,
+  GamePhase,
+  PuzzleMove,
+  PuzzleShape,
+  PyraminxAxis,
+  PyraminxLayer,
+  PyraminxMove,
+} from './types';
+import { DEFAULT_THEME_ID, SceneTheme, ThemeId, getThemeById } from './themes';
+import { CubeSkin, DEFAULT_SKIN_ID, SkinId, SkinTextureKind, getSkinById } from './skins';
+
+export type MoveSource = 'player' | 'undo' | 'hint' | 'scramble';
+
+export interface CubeRendererCallbacks {
+  onMoveCommitted: (move: PuzzleMove, source: MoveSource) => void;
+  onMoveStart?: (durationSec: number, source: MoveSource | 'cancel') => void;
+  onMoveCanceled?: () => void;
+  onDragEngage?: () => void;
+  onDragTick?: (speed01: number, crossedThreshold: boolean) => void;
+  onWebGLContextLost?: () => void;
+}
+
+interface ActiveCubeRotation {
+  kind: 'cube';
+  axis: Axis;
+  layer: number;
+  dir: Direction;
+  quarterTurns: 1 | 2;
+  notation: string;
+  startAngle: number;
+  targetAngle: number;
+  duration: number;
+  elapsed: number;
+  commit: boolean;
+  silent: boolean;
+  source: MoveSource;
+  pieces: THREE.Group[];
+}
+
+interface ActivePyrRotation {
+  kind: 'pyraminx';
+  axis: PyraminxAxis;
+  layer: PyraminxLayer;
+  dir: Direction;
+  notation: string;
+  startAngle: number;
+  targetAngle: number;
+  duration: number;
+  elapsed: number;
+  commit: boolean;
+  silent: boolean;
+  source: MoveSource;
+  pieces: THREE.Group[];
+}
+
+type ActiveRotation = ActiveCubeRotation | ActivePyrRotation;
+
+interface DragStateCube {
+  kind: 'cube';
+  pointerId: number;
+  pieceGroup: THREE.Group;
+  cubieCoords: [number, number, number];
+  hitNormal: THREE.Vector3;
+  hitPoint: THREE.Vector3;
+  startX: number;
+  startY: number;
+  lockedAxis: Axis | null;
+  lockedLayer: number;
+  lockedQuarterTurns: 1 | 2;
+  screenTangent: THREE.Vector2;
+  dragAngle: number;
+  lastTickAngle: number;
+  lastMoveMs: number;
+  crossedThreshold: boolean;
+  pivotPieces: THREE.Group[];
+  isTouch: boolean;
+}
+
+interface DragStatePyr {
+  kind: 'pyraminx';
+  pointerId: number;
+  pieceGroup: THREE.Group;
+  pieceState: PyraminxPieceState;
+  hitNormal: THREE.Vector3;
+  hitPoint: THREE.Vector3;
+  startX: number;
+  startY: number;
+  lockedAxis: PyraminxAxis | null;
+  lockedLayer: PyraminxLayer;
+  screenTangent: THREE.Vector2;
+  dragAngle: number;
+  lastTickAngle: number;
+  lastMoveMs: number;
+  crossedThreshold: boolean;
+  pivotPieces: THREE.Group[];
+  isTouch: boolean;
+}
+
+type DragState = DragStateCube | DragStatePyr;
+
+// Reusable scratch math objects (zero allocations inside render loop)
+const _vec3A = new THREE.Vector3();
+const _vec3B = new THREE.Vector3();
+const _vec3C = new THREE.Vector3();
+const _mat4 = new THREE.Matrix4();
+const _quat = new THREE.Quaternion();
+const _euler = new THREE.Euler();
+const _color = new THREE.Color();
+const _axisX = new THREE.Vector3(1, 0, 0);
+const _axisY = new THREE.Vector3(0, 1, 0);
+const _axisZ = new THREE.Vector3(0, 0, 1);
+
+const DEFAULT_CAMERA_POS = new THREE.Vector3(7.1, 5.1, 8.1);
+const TITLE_CAMERA_POS = new THREE.Vector3(7.5, 4.9, 8.4);
+const PYR_CAMERA_POS = new THREE.Vector3(6.8, 3.6, 8.2);
+const TOTAL_CUBE_SPAN = 3.0;
+const CONFETTI_COUNT = 84;
+const CONFETTI_PALETTE = [
+  STICKER_HEX.red,
+  STICKER_HEX.orange,
+  STICKER_HEX.yellow,
+  STICKER_HEX.green,
+  STICKER_HEX.blue,
+  '#ffffff',
+];
+
+function detectSoftwareGl(): boolean {
+  try {
+    const canvas = document.createElement('canvas');
+    const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
+    if (!gl) return true;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+    const gpu = String(gl.getParameter(param) || '');
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+  } catch {
+    return true;
+  }
+}
+
+function getAxisVector(axis: Axis): THREE.Vector3 {
+  return axis === 'x' ? _axisX : axis === 'y' ? _axisY : _axisZ;
+}
+
+function getPyrAxisVector(axis: PyraminxAxis, out: THREE.Vector3): THREE.Vector3 {
+  const [x, y, z] = PYR_VERTEX_DIRS[PYR_AXIS_INDEX[axis]];
+  return out.set(x, y, z);
+}
+
+function createContactShadowTexture(size = 256): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const half = size / 2;
+  const grad = ctx.createRadialGradient(half, half, size * 0.06, half, half, half);
+  grad.addColorStop(0, 'rgba(20, 26, 36, 0.42)');
+  grad.addColorStop(0.45, 'rgba(20, 26, 36, 0.18)');
+  grad.addColorStop(0.8, 'rgba(20, 26, 36, 0.04)');
+  grad.addColorStop(1, 'rgba(20, 26, 36, 0.0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createFloorFadeAlphaTexture(size = 256): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const half = size / 2;
+  const grad = ctx.createRadialGradient(half, half, size * 0.14, half, half, half);
+  grad.addColorStop(0, '#ffffff');
+  grad.addColorStop(0.55, '#b8b8b8');
+  grad.addColorStop(0.85, '#303030');
+  grad.addColorStop(1, '#000000');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+  return new THREE.CanvasTexture(canvas);
+}
+
+/** Normalizes ExtrudeGeometry UVs into clean tile-local [0, 1] planar space (+ uv1 for aoMap) so PBR textures stay crisp on every puzzle size. */
+function normalizeStickerPlanarUVs(geo: THREE.BufferGeometry, span: number): void {
+  const pos = geo.attributes.position;
+  const uvs = new Float32Array(pos.count * 2);
+  const inv = 1.0 / Math.max(span, 1e-4);
+  for (let i = 0; i < pos.count; i++) {
+    uvs[i * 2] = pos.getX(i) * inv + 0.5;
+    uvs[i * 2 + 1] = pos.getY(i) * inv + 0.5;
+  }
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geo.setAttribute('uv1', new THREE.BufferAttribute(uvs.slice(), 2));
+}
+
+/** Deterministic PRNG for per-cubie wood UV randomization (identical every session). */
+function hashSeed(seed: number): number {
+  let t = (seed + 0x6d2b79f5) | 0;
+  t = Math.imul(t ^ (t >>> 15), t | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+
+/**
+ * Clones a BufferGeometry with a uniform fiber direction and a light random UV shift
+ * inside the 1024x1024 wood atlas while keeping `uv1` (baked edge AO) untouched—
+ * avoiding chaotic 90° grain flipping between neighboring tiles.
+ */
+function createWoodUvVariantGeometry(
+  sourceGeo: THREE.BufferGeometry,
+  seed: number,
+  uvScale = 0.62,
+): THREE.BufferGeometry {
+  const cloned = sourceGeo.clone();
+  const srcUv = sourceGeo.attributes.uv;
+  if (!srcUv) return cloned;
+
+  const offU = hashSeed(seed * 31 + 11);
+  const offV = hashSeed(seed * 47 + 23);
+
+  const out = new Float32Array(srcUv.count * 2);
+  for (let i = 0; i < srcUv.count; i++) {
+    const du = (srcUv.getX(i) - 0.5) * uvScale;
+    const dv = (srcUv.getY(i) - 0.5) * uvScale;
+    out[i * 2] = du + 0.5 + offU;
+    out[i * 2 + 1] = dv + 0.5 + offV;
+  }
+  cloned.setAttribute('uv', new THREE.BufferAttribute(out, 2));
+  return cloned;
+}
+
+function createRoundedRectShape(w: number, h: number, radius: number): THREE.Shape {
+  const hw = w / 2;
+  const hh = h / 2;
+  const r = Math.min(radius, hw * 0.45, hh * 0.45);
+  const shape = new THREE.Shape();
+  shape.moveTo(-hw + r, -hh);
+  shape.lineTo(hw - r, -hh);
+  shape.quadraticCurveTo(hw, -hh, hw, -hh + r);
+  shape.lineTo(hw, hh - r);
+  shape.quadraticCurveTo(hw, hh, hw - r, hh);
+  shape.lineTo(-hw + r, hh);
+  shape.quadraticCurveTo(-hw, hh, -hw, hh - r);
+  shape.lineTo(-hw, -hh + r);
+  shape.quadraticCurveTo(-hw, -hh, -hw + r, -hh);
+  return shape;
+}
+
+function snapQuaternionToOrthogonal(q: THREE.Quaternion): void {
+  _mat4.makeRotationFromQuaternion(q);
+  const e = _mat4.elements;
+  for (let i = 0; i < 12; i++) {
+    if (i === 3 || i === 7 || i === 11) continue;
+    const v = e[i];
+    if (v > 0.5) e[i] = 1;
+    else if (v < -0.5) e[i] = -1;
+    else e[i] = 0;
+  }
+  q.setFromRotationMatrix(_mat4);
+  q.normalize();
+}
+
+export class CubeRenderer {
+  private container: HTMLElement;
+  private callbacks: CubeRendererCallbacks;
+  private isSoftwareGl: boolean;
+  private renderer: THREE.WebGLRenderer;
+  private scene: THREE.Scene;
+  private camera: THREE.PerspectiveCamera;
+  private controls: OrbitControls;
+  private envRT: THREE.WebGLRenderTarget;
+
+  private cubeRoot: THREE.Group;
+  private puzzleContent: THREE.Group;
+  private pivotGroup: THREE.Group;
+  private pieceGroups: THREE.Group[] = [];
+  private bodyMeshes: THREE.Mesh[] = [];
+  private stickerMeshes: THREE.Mesh[] = [];
+  private hitMeshes: THREE.Object3D[] = [];
+  private glassEnvRT: THREE.WebGLRenderTarget;
+  private coreGroup: THREE.Group | null = null;
+  private pedestalGroup: THREE.Group;
+  private hintRing: THREE.Mesh;
+
+  // Shared disposable high-res PBR texture sets
+  private polymerPbr: PbrTextureSet;
+  private stickerPbr: PbrTextureSet;
+  private carbonPbr: PbrTextureSet;
+  private woodPbr: WoodPbrSet;
+  private brushedPbr: PbrTextureSet;
+  private coreMetalPbr: PbrTextureSet;
+  private tileAoTex: THREE.CanvasTexture;
+  private glassNormalTex: THREE.CanvasTexture;
+  private shadowTex: THREE.CanvasTexture;
+  private floorFadeTex: THREE.CanvasTexture;
+  private skyMat!: THREE.ShaderMaterial;
+  private hemiLight!: THREE.HemisphereLight;
+  private keyLight!: THREE.DirectionalLight;
+  private fillLight!: THREE.DirectionalLight;
+  private rimLight!: THREE.DirectionalLight;
+  private floorMat!: THREE.MeshStandardMaterial;
+  private plinthMat!: THREE.MeshStandardMaterial;
+  private trimMat!: THREE.MeshStandardMaterial;
+  private shadowMat!: THREE.MeshBasicMaterial;
+  private bodyMaterial: THREE.MeshPhysicalMaterial;
+  private coreMaterials: CoreMaterialSet;
+  private stickerMaterials: Record<string, THREE.MeshPhysicalMaterial> = {};
+  private glassUniform = { value: 0.0 };
+  private disposableGeos: THREE.BufferGeometry[] = [];
+  private activeSkinId: SkinId = DEFAULT_SKIN_ID;
+
+  // Confetti instanced celebration pool
+  private confettiMesh: THREE.InstancedMesh;
+  private confettiActive = false;
+  private confettiTime = 0;
+  private confettiPos = new Float32Array(CONFETTI_COUNT * 3);
+  private confettiVel = new Float32Array(CONFETTI_COUNT * 3);
+  private confettiRot = new Float32Array(CONFETTI_COUNT * 3);
+  private confettiSpin = new Float32Array(CONFETTI_COUNT * 3);
+
+  // Puzzle state
+  private shape: PuzzleShape = 'cube';
+  private size: CubeSize = 3;
+  private halfStep = 0.5;
+  private phase: GamePhase = 'title';
+  private moveQueue: Array<{ move: PuzzleMove; duration: number; silent: boolean; source: MoveSource }> = [];
+  private activeRot: ActiveRotation | null = null;
+  private drag: DragState | null = null;
+  private touchPinch = new TouchPinchTracker();
+  private hintHighlightTimer = 0;
+  private victoryBounceTime = 0;
+  private cameraTargetPos: THREE.Vector3 | null = null;
+  private targetOffset = new THREE.Vector3(0, -0.35, 0);
+  private lastTickMs = 0;
+  private elapsedTitle = 0;
+
+  // Loop & Software WebGL pacing
+  private disposed = false;
+  private frameId = 0;
+  private renderBusy = false;
+  private renderDirty = false;
+  private resizeObserver: ResizeObserver;
+  private raycaster = new THREE.Raycaster();
+  private pointerNdc = new THREE.Vector2();
+
+  constructor(container: HTMLElement, callbacks: CubeRendererCallbacks) {
+    this.container = container;
+    this.callbacks = callbacks;
+    this.isSoftwareGl = detectSoftwareGl();
+
+    const width = Math.max(container.clientWidth, 1);
+    const height = Math.max(container.clientHeight, 1);
+
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: !this.isSoftwareGl,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 0.98;
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.setSize(width, height);
+    this.renderer.domElement.style.display = 'block';
+    this.renderer.domElement.style.width = '100%';
+    this.renderer.domElement.style.height = '100%';
+    this.renderer.domElement.style.touchAction = 'none';
+    container.appendChild(this.renderer.domElement);
+
+    const initialTheme = getThemeById(DEFAULT_THEME_ID);
+
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color(initialTheme.bgHex);
+    this.scene.fog = null;
+
+    // Studio environment reflection (critical for crystal glass & machined core metals)
+    const pmremGenerator = new THREE.PMREMGenerator(this.renderer);
+    this.envRT = pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
+    this.scene.environment = this.envRT.texture;
+    this.scene.environmentIntensity = 0.3;
+    pmremGenerator.dispose();
+
+    const aspect = width / height;
+    this.camera = new THREE.PerspectiveCamera(34, aspect, 0.1, 120);
+    this.camera.position.copy(TITLE_CAMERA_POS);
+    if (aspect < 1) {
+      this.camera.position.multiplyScalar(Math.min(1.75, 1.02 / aspect));
+    }
+    this.camera.lookAt(0, -0.35, 0);
+
+    this.controls = new OrbitControls(this.camera, this.renderer.domElement);
+    this.controls.enablePan = false;
+    this.controls.enableDamping = !this.isSoftwareGl;
+    this.controls.dampingFactor = 0.07;
+    this.controls.minDistance = 4.2;
+    this.controls.maxDistance = 28.0;
+    this.controls.zoomSpeed = 1.15;
+    this.controls.maxPolarAngle = Math.PI * 0.88;
+    this.controls.minPolarAngle = Math.PI * 0.1;
+    this.controls.target.set(0, -0.35, 0);
+    this.controls.update();
+
+    this.controls.addEventListener('start', () => {
+      this.cameraTargetPos = null;
+    });
+    this.controls.addEventListener('change', () => {
+      this.requestRender();
+    });
+
+    // Atmospheric Studio Cyclorama Dome Shader (unique visual personality per theme, single draw call)
+    const skyGeo = new THREE.SphereGeometry(55, 32, 20);
+    this.skyMat = new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      depthWrite: false,
+      uniforms: {
+        topColor: { value: new THREE.Color(initialTheme.topHex) },
+        midColor: { value: new THREE.Color(initialTheme.midHex) },
+        bottomColor: { value: new THREE.Color(initialTheme.bottomHex) },
+        accentColor: { value: new THREE.Color(initialTheme.accentHex) },
+        skyStyle: { value: initialTheme.skyStyle },
+      },
+      vertexShader: `
+        varying vec3 vDir;
+        void main() {
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vDir = wp.xyz;
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 topColor;
+        uniform vec3 midColor;
+        uniform vec3 bottomColor;
+        uniform vec3 accentColor;
+        uniform float skyStyle;
+        varying vec3 vDir;
+
+        float hash21(vec2 p) {
+          p = fract(p * vec2(123.34, 456.21));
+          p += dot(p, p + 45.32);
+          return fract(p.x * p.y);
+        }
+
+        float vnoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          vec2 u = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
+            mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x),
+            u.y
+          );
+        }
+
+        float fbm(vec2 p) {
+          float v = 0.0;
+          float a = 0.5;
+          for (int i = 0; i < 3; i++) {
+            v += a * vnoise(p);
+            p = p * 2.07 + vec2(3.1, 1.7);
+            a *= 0.5;
+          }
+          return v;
+        }
+
+        void main() {
+          vec3 d = normalize(vDir);
+          float h = d.y;
+          // Shift virtual sky horizon down slightly to align with the 3/4 elevated puzzle camera
+          float vh = h + 0.34;
+          float az = atan(d.z, d.x);
+
+          // Base vertical cyclorama gradient
+          vec3 col = vh >= 0.0
+            ? mix(midColor, topColor, pow(clamp(vh * 1.15, 0.0, 1.0), 0.78))
+            : mix(midColor, bottomColor, pow(clamp(-vh * 1.35, 0.0, 1.0), 0.85));
+
+          // Soft atmospheric horizon glow band framing behind the cube
+          float horizonBand = exp(-abs(vh - 0.06) * 4.4);
+
+          if (skyStyle < 0.5) {
+            // 0: Slate Studio — architectural key softbox halo & gentle horizon rim
+            float softbox = exp(-pow(length(vec2(d.x + 0.22, vh - 0.22)) * 1.45, 2.0));
+            col = mix(col, accentColor, softbox * 0.34 + horizonBand * 0.28);
+            float sweep = smoothstep(0.0, 1.0, 0.5 + 0.5 * sin(az * 2.0 + 0.7)) * horizonBand;
+            col += accentColor * sweep * 0.1;
+          } else if (skyStyle < 1.5) {
+            // 1: Midnight Observatory — luminous cobalt horizon + crisp subtle starfield
+            col = mix(col, accentColor, horizonBand * 0.44);
+            float nebula = exp(-pow(length(vec2(d.x - 0.18, vh - 0.14)) * 1.65, 2.0));
+            col += accentColor * nebula * 0.32;
+            if (vh > -0.18) {
+              vec2 sp = vec2(az * 16.0, vh * 22.0);
+              vec2 cell = floor(sp);
+              vec2 f = fract(sp) - 0.5;
+              float r = hash21(cell);
+              if (r > 0.885) {
+                vec2 jitter = (vec2(hash21(cell + 17.3), hash21(cell + 31.7)) - 0.5) * 0.65;
+                float dist = length(f - jitter);
+                float size = 0.02 + (r - 0.885) * 0.22;
+                float star = smoothstep(size, 0.0, dist) * smoothstep(-0.16, 0.16, vh);
+                vec3 sCol = mix(vec3(0.75, 0.88, 1.0), vec3(1.0, 0.94, 0.84), hash21(cell + 5.1));
+                col += sCol * star * 0.85;
+              }
+            }
+          } else if (skyStyle < 2.5) {
+            // 2: Forest Botanical — misty sage horizon & gentle dappled canopy light shafts
+            col = mix(col, accentColor, horizonBand * 0.42);
+            float rayBase = fbm(vec2(az * 2.6 + vh * 1.5, vh * 1.4 + 2.0));
+            float rays = smoothstep(0.40, 0.82, rayBase) * smoothstep(-0.18, 0.32, vh);
+            col += accentColor * rays * 0.28;
+            float canopyBloom = exp(-pow(length(vec2(d.x + 0.15, vh - 0.32)) * 1.45, 2.0));
+            col += accentColor * canopyBloom * 0.24;
+          } else if (skyStyle < 3.5) {
+            // 3: Dusk (Закат) — warm glowing horizon arch & soft layered twilight clouds
+            float sunDir = max(0.0, dot(d, normalize(vec3(-0.32, -0.18, -0.93))));
+            float sunHalo = pow(sunDir, 5.5);
+            float sunCore = pow(sunDir, 36.0);
+            col = mix(col, accentColor, horizonBand * 0.46);
+            col += accentColor * sunHalo * 0.46;
+            col += vec3(1.0, 0.82, 0.62) * sunCore * 0.52;
+            float clouds = fbm(vec2(az * 2.6 + 1.4, vh * 6.5 + 0.5));
+            float cloudMask = smoothstep(0.44, 0.80, clouds) * exp(-abs(vh - 0.14) * 4.5);
+            col = mix(col, mix(topColor, accentColor, 0.62 + sunHalo * 0.3), cloudMask * 0.42);
+          } else if (skyStyle < 4.5) {
+            // 4: Sand Gallery — soft sunlit diagonal studio sweep & warm alabaster bounce
+            float beam = exp(-pow((d.x * 0.65 - vh * 0.72 + 0.08) * 1.55, 2.0)) * smoothstep(-0.32, 0.42, vh);
+            col = mix(col, accentColor, beam * 0.36 + horizonBand * 0.28);
+            float subtlePlaster = (vnoise(vec2(az * 4.5, vh * 6.5)) - 0.5) * 0.026;
+            col += subtlePlaster;
+          } else {
+            // 5: Sky Daylight — airy azure zenith with wispy luminous cumulus bands
+            col = mix(col, accentColor, horizonBand * 0.45);
+            vec2 cp = vec2(az * 2.5 + d.x * 0.8, vh * 4.6 + d.z * 0.4);
+            float c1 = fbm(cp);
+            float c2 = fbm(cp * 2.0 + vec2(4.2, -1.3));
+            float wispy = smoothstep(0.44, 0.78, c1 * 0.68 + c2 * 0.32) * smoothstep(-0.22, 0.08, vh) * smoothstep(0.82, 0.22, vh);
+            col = mix(col, accentColor, wispy * 0.62);
+          }
+
+          // Subtle anti-banding dither (1/255) keeps smooth gradients silky clean
+          col += (hash21(gl_FragCoord.xy) - 0.5) * (1.0 / 255.0);
+
+          gl_FragColor = vec4(col, 1.0);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }
+      `,
+    });
+    this.scene.add(new THREE.Mesh(skyGeo, this.skyMat));
+
+    // Theme-reactive studio three-point lighting rig
+    this.hemiLight = new THREE.HemisphereLight(
+      new THREE.Color(initialTheme.hemiSkyHex),
+      new THREE.Color(initialTheme.hemiGroundHex),
+      initialTheme.hemiIntensity,
+    );
+    this.scene.add(this.hemiLight);
+
+    this.keyLight = new THREE.DirectionalLight(
+      new THREE.Color(initialTheme.keyHex),
+      initialTheme.keyIntensity,
+    );
+    this.keyLight.position.set(7.5, 11.5, 8.5);
+    if (!this.isSoftwareGl) {
+      this.keyLight.castShadow = true;
+      this.keyLight.shadow.mapSize.set(1024, 1024);
+      this.keyLight.shadow.camera.near = 2;
+      this.keyLight.shadow.camera.far = 28;
+      const d = 5.5;
+      this.keyLight.shadow.camera.left = -d;
+      this.keyLight.shadow.camera.right = d;
+      this.keyLight.shadow.camera.top = d;
+      this.keyLight.shadow.camera.bottom = -d;
+      this.keyLight.shadow.bias = -0.0005;
+      this.keyLight.shadow.normalBias = 0.025;
+    }
+    this.scene.add(this.keyLight);
+
+    this.fillLight = new THREE.DirectionalLight(
+      new THREE.Color(initialTheme.fillHex),
+      initialTheme.fillIntensity,
+    );
+    this.fillLight.position.set(-8.0, 4.0, 5.0);
+    this.scene.add(this.fillLight);
+
+    this.rimLight = new THREE.DirectionalLight(
+      new THREE.Color(initialTheme.rimHex),
+      initialTheme.rimIntensity,
+    );
+    this.rimLight.position.set(-4.0, 6.5, -9.0);
+    this.scene.add(this.rimLight);
+
+    // High-resolution multi-channel PBR texture sets (1024x1024 domain-warped FBM atlas for wood)
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    this.polymerPbr = createPolymerPbrSet(maxAniso, 512);
+    this.stickerPbr = createStickerPbrSet(maxAniso, 512);
+    this.carbonPbr = createCarbonPbrSet(maxAniso, 512);
+    this.woodPbr = createWoodPbrSet(maxAniso, 1024);
+    this.brushedPbr = createBrushedMetalPbrSet(maxAniso, 512);
+    this.coreMetalPbr = createMachinedCorePbrSet(maxAniso, 256);
+    this.tileAoTex = createTileEdgeAoTexture(128);
+    this.glassNormalTex = createGlassDistortionNormalMap(256);
+    this.glassNormalTex.anisotropy = maxAniso;
+    this.shadowTex = createContactShadowTexture(256);
+    this.floorFadeTex = createFloorFadeAlphaTexture(256);
+
+    // Dedicated softbox PMREM envMap baked ONCE from a detached dark scene (never touches scene.environment)
+    this.glassEnvRT = createGlassSoftboxEnvMap(this.renderer);
+    if (GLASS_USE_TRANSMISSION) {
+      this.renderer.transmissionResolutionScale = 0.4;
+    }
+
+    // Outer body material (strictly FrontSide, NormalBlending; shared across all cubies)
+    this.bodyMaterial = new THREE.MeshPhysicalMaterial({
+      color: 0x13161c,
+      roughness: 0.64,
+      metalness: 0.08,
+      normalMap: this.polymerPbr.normalMap,
+      roughnessMap: this.polymerPbr.roughnessMap,
+      ior: 1.52,
+      reflectivity: 0.9,
+      clearcoat: 0.0,
+      clearcoatRoughness: 0.06,
+      side: THREE.FrontSide,
+      blending: THREE.NormalBlending,
+      normalScale: new THREE.Vector2(0.18, 0.18),
+    });
+    attachGlassBodyShader(this.bodyMaterial, this.glassUniform);
+
+    this.coreMaterials = createCoreMaterials(this.coreMetalPbr);
+
+    for (const [key, hex] of Object.entries(STICKER_HEX)) {
+      const mat = new THREE.MeshPhysicalMaterial({
+        color: new THREE.Color(hex),
+        roughness: key === 'white' ? 0.68 : 0.62,
+        metalness: 0.0,
+        clearcoat: 0.06,
+        clearcoatRoughness: 0.72,
+        reflectivity: 0.2,
+        envMapIntensity: 0.16,
+        ior: 1.52,
+        iridescence: 0.0,
+        iridescenceIOR: 1.38,
+        normalScale: new THREE.Vector2(0.08, 0.08),
+      });
+      this.stickerMaterials[key] = mat;
+    }
+
+    // Pedestal (Title screen ONLY; hidden during gameplay)
+    this.pedestalGroup = this.buildPedestal();
+    this.scene.add(this.pedestalGroup);
+
+    // Puzzle hierarchy
+    this.cubeRoot = new THREE.Group();
+    this.scene.add(this.cubeRoot);
+    this.puzzleContent = new THREE.Group();
+    this.cubeRoot.add(this.puzzleContent);
+    this.pivotGroup = new THREE.Group();
+    this.puzzleContent.add(this.pivotGroup);
+
+    // Hint ring
+    const hintGeo = new THREE.RingGeometry(2.15, 2.26, 48);
+    const hintMat = new THREE.MeshBasicMaterial({
+      color: 0x2563eb,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+    });
+    this.hintRing = new THREE.Mesh(hintGeo, hintMat);
+    this.hintRing.visible = false;
+    this.puzzleContent.add(this.hintRing);
+
+    // Confetti pool
+    const confettiGeo = new THREE.BoxGeometry(0.13, 0.022, 0.085);
+    const confettiMat = new THREE.MeshStandardMaterial({ roughness: 0.35, metalness: 0.1 });
+    this.confettiMesh = new THREE.InstancedMesh(confettiGeo, confettiMat, CONFETTI_COUNT);
+    this.confettiMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.confettiMesh.frustumCulled = false;
+    this.confettiMesh.visible = false;
+    for (let i = 0; i < CONFETTI_COUNT; i++) {
+      _color.set(CONFETTI_PALETTE[i % CONFETTI_PALETTE.length]);
+      this.confettiMesh.setColorAt(i, _color);
+    }
+    if (this.confettiMesh.instanceColor) this.confettiMesh.instanceColor.needsUpdate = true;
+    this.scene.add(this.confettiMesh);
+
+    this.buildPuzzle('cube', 3);
+
+    if (!this.isSoftwareGl) {
+      this.renderer.compile(this.scene, this.camera);
+    }
+
+    const dom = this.renderer.domElement;
+    // Capture phase ensures multi-touch pinch cancels/blocks face drags before OrbitControls runs
+    dom.addEventListener('pointerdown', this.handlePointerDown, true);
+    window.addEventListener('pointermove', this.handlePointerMove);
+    window.addEventListener('pointerup', this.handlePointerUp);
+    window.addEventListener('pointercancel', this.handlePointerUp);
+    window.addEventListener('blur', this.handleWindowBlur);
+    dom.addEventListener('webglcontextlost', this.handleContextLost, false);
+
+    this.resizeObserver = new ResizeObserver(() => this.handleResize());
+    this.resizeObserver.observe(container);
+
+    this.lastTickMs = performance.now();
+    this.requestRender();
+  }
+
+  private buildPedestal(): THREE.Group {
+    const group = new THREE.Group();
+    const baseTopY = -2.42;
+    const t = getThemeById(DEFAULT_THEME_ID);
+
+    const floorGeo = new THREE.CircleGeometry(24, 96);
+    floorGeo.rotateX(-Math.PI / 2);
+    this.floorMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(t.floorHex),
+      roughness: 0.96,
+      metalness: 0.0,
+      alphaMap: this.floorFadeTex,
+      transparent: true,
+      depthWrite: false,
+      envMapIntensity: 0.15,
+    });
+    const floor = new THREE.Mesh(floorGeo, this.floorMat);
+    floor.position.y = baseTopY - 0.34;
+    floor.receiveShadow = !this.isSoftwareGl;
+    group.add(floor);
+
+    const profile = [
+      new THREE.Vector2(0.0, 0.0),
+      new THREE.Vector2(2.65, 0.0),
+      new THREE.Vector2(2.72, 0.03),
+      new THREE.Vector2(2.7, 0.08),
+      new THREE.Vector2(2.58, 0.26),
+      new THREE.Vector2(2.51, 0.32),
+      new THREE.Vector2(2.44, 0.34),
+      new THREE.Vector2(0.0, 0.34),
+    ];
+    const plinthGeo = new THREE.LatheGeometry(profile, 96);
+    this.plinthMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(t.plinthHex),
+      roughness: 0.84,
+      metalness: 0.08,
+      normalMap: this.polymerPbr.normalMap,
+      roughnessMap: this.polymerPbr.roughnessMap,
+      normalScale: new THREE.Vector2(0.28, 0.28),
+      envMapIntensity: 0.32,
+    });
+    const plinth = new THREE.Mesh(plinthGeo, this.plinthMat);
+    plinth.position.y = baseTopY - 0.34;
+    plinth.receiveShadow = !this.isSoftwareGl;
+    group.add(plinth);
+
+    const trimGeo = new THREE.TorusGeometry(2.46, 0.024, 24, 128);
+    trimGeo.rotateX(Math.PI / 2);
+    this.trimMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(t.trimHex),
+      roughness: 0.34,
+      metalness: 0.78,
+      normalMap: this.coreMetalPbr.normalMap,
+      normalScale: new THREE.Vector2(0.18, 0.18),
+      envMapIntensity: 0.65,
+    });
+    const trim = new THREE.Mesh(trimGeo, this.trimMat);
+    trim.position.y = baseTopY - 0.015;
+    group.add(trim);
+
+    const shadowGeo = new THREE.PlaneGeometry(4.4, 4.4);
+    shadowGeo.rotateX(-Math.PI / 2);
+    this.shadowMat = new THREE.MeshBasicMaterial({
+      map: this.shadowTex,
+      transparent: true,
+      depthWrite: false,
+      opacity: t.shadowOpacity,
+    });
+    const shadowDisc = new THREE.Mesh(shadowGeo, this.shadowMat);
+    shadowDisc.position.y = baseTopY + 0.015;
+    group.add(shadowDisc);
+
+    return group;
+  }
+
+  public setTheme(themeId: ThemeId): void {
+    const theme: SceneTheme = getThemeById(themeId);
+    this.scene.background = new THREE.Color(theme.bgHex);
+    this.skyMat.uniforms.topColor.value.set(theme.topHex);
+    this.skyMat.uniforms.midColor.value.set(theme.midHex);
+    this.skyMat.uniforms.bottomColor.value.set(theme.bottomHex);
+    this.skyMat.uniforms.accentColor.value.set(theme.accentHex);
+    this.skyMat.uniforms.skyStyle.value = theme.skyStyle;
+    this.hemiLight.color.set(theme.hemiSkyHex);
+    this.hemiLight.groundColor.set(theme.hemiGroundHex);
+    this.hemiLight.intensity = theme.hemiIntensity;
+    this.keyLight.color.set(theme.keyHex);
+    this.keyLight.intensity = theme.keyIntensity;
+    this.fillLight.color.set(theme.fillHex);
+    this.fillLight.intensity = theme.fillIntensity;
+    this.rimLight.color.set(theme.rimHex);
+    this.rimLight.intensity = theme.rimIntensity;
+    this.floorMat.color.set(theme.floorHex);
+    this.plinthMat.color.set(theme.plinthHex);
+    this.trimMat.color.set(theme.trimHex);
+    this.shadowMat.opacity = theme.shadowOpacity;
+    this.requestRender();
+  }
+
+  private resolvePbrSet(kind: SkinTextureKind | null): PbrTextureSet | null {
+    if (kind === 'grain') return this.polymerPbr;
+    if (kind === 'carbon') return this.carbonPbr;
+    if (kind === 'brushed') return this.brushedPbr;
+    return null;
+  }
+
+  private refreshEnvironmentIntensity(): void {
+    if (this.activeSkinId === 'glass') {
+      this.scene.environmentIntensity = 1.05;
+    } else if (this.activeSkinId === 'metallic') {
+      this.scene.environmentIntensity = 0.62;
+    } else if (this.activeSkinId === 'carbon') {
+      this.scene.environmentIntensity = 0.48;
+    } else {
+      this.scene.environmentIntensity = 0.4;
+    }
+  }
+
+  public setSkin(skinId: SkinId): void {
+    const skin: CubeSkin = getSkinById(skinId);
+    this.activeSkinId = skin.id;
+    const isGlass = skin.id === 'glass';
+    const isWood = skin.id === 'wood';
+    this.glassUniform.value = isGlass ? 1.0 : 0.0;
+    this.refreshEnvironmentIntensity();
+
+    // Outer body material:
+    // - Glass: single FrontSide NormalBlending shell, depthWrite: false, dedicated softbox envMap, Fresnel 0.09->0.33, clamped <= 0.85
+    // - Wood: dark roasted walnut with open-pore tangent-space normalMap + satin-oiled bevel roughnessMap [0.58, 0.90]
+    // - Other skins: unchanged
+    const bodyPbr = isGlass || isWood ? null : this.resolvePbrSet(skin.bodyTexture);
+    const bodyNormal = isGlass ? this.glassNormalTex : isWood ? this.woodPbr.normalMap : (bodyPbr?.normalMap ?? null);
+    const bodyBump = null;
+    const bodyRoughMap = isGlass ? null : isWood ? this.woodPbr.bodyRoughnessMap : (bodyPbr?.roughnessMap ?? null);
+    const bodyAlbedoMap = isGlass ? null : isWood ? this.woodPbr.map : (bodyPbr?.map ?? null);
+    const bodyEnvMap = isGlass ? this.glassEnvRT.texture : null;
+    const bodyTransmission = isGlass && GLASS_USE_TRANSMISSION ? 1.0 : 0.0;
+    const bodyTrans = isGlass && !GLASS_USE_TRANSMISSION ? true : Boolean(skin.bodyTransparent && !isGlass);
+    const bodyNeedsUpdate =
+      this.bodyMaterial.map !== bodyAlbedoMap ||
+      this.bodyMaterial.normalMap !== bodyNormal ||
+      this.bodyMaterial.bumpMap !== bodyBump ||
+      this.bodyMaterial.roughnessMap !== bodyRoughMap ||
+      this.bodyMaterial.envMap !== bodyEnvMap ||
+      this.bodyMaterial.transmission !== bodyTransmission ||
+      this.bodyMaterial.transparent !== bodyTrans;
+
+    const bodyNormStrength = isGlass
+      ? 0.05
+      : isWood
+        ? 0.62
+        : skin.bodyTexture === 'carbon'
+          ? 0.5
+          : skin.bodyTexture === 'brushed'
+            ? 0.42
+            : 0.24;
+
+    this.bodyMaterial.side = THREE.FrontSide;
+    this.bodyMaterial.blending = THREE.NormalBlending;
+    this.bodyMaterial.color.set(skin.bodyHex);
+    this.bodyMaterial.roughness = isWood ? 1.0 : isGlass ? skin.bodyRoughness : skin.bodyRoughness;
+    this.bodyMaterial.metalness = isGlass ? 0.0 : skin.bodyMetalness;
+    this.bodyMaterial.map = bodyAlbedoMap;
+    this.bodyMaterial.normalMap = bodyNormal;
+    this.bodyMaterial.normalScale.set(bodyNormStrength, bodyNormStrength);
+    this.bodyMaterial.bumpMap = bodyBump;
+    this.bodyMaterial.bumpScale = 0.0;
+    this.bodyMaterial.roughnessMap = bodyRoughMap;
+    this.bodyMaterial.envMap = bodyEnvMap;
+    this.bodyMaterial.transmission = bodyTransmission;
+    this.bodyMaterial.thickness = bodyTransmission > 0 ? 0.85 : 0.0;
+    this.bodyMaterial.transparent = bodyTrans;
+    this.bodyMaterial.opacity = isGlass && !GLASS_USE_TRANSMISSION ? (skin.bodyOpacity ?? 0.09) : 1.0;
+    this.bodyMaterial.depthWrite = !bodyTrans;
+    this.bodyMaterial.clearcoat = isGlass ? 1.0 : isWood ? 0.06 : skin.bodyTexture === 'carbon' ? 0.14 : 0.0;
+    this.bodyMaterial.clearcoatRoughness = isGlass ? 0.03 : isWood ? 0.56 : skin.bodyTexture === 'carbon' ? 0.38 : 0.1;
+    this.bodyMaterial.iridescence = 0.0;
+    this.bodyMaterial.envMapIntensity = isGlass ? 0.72 : isWood ? 0.22 : 0.78;
+    if (bodyNeedsUpdate) this.bodyMaterial.needsUpdate = true;
+
+    // Disable opaque shadow casting/receiving on glass shells to avoid extra cost/artifacts
+    const castBodyShadow = !this.isSoftwareGl && !isGlass;
+    for (const bm of this.bodyMeshes) {
+      bm.castShadow = castBodyShadow;
+      bm.receiveShadow = castBodyShadow;
+      // Swap to per-cubie UV-shifted geometry strictly for Wood skin (same shared material)
+      const targetGeo = (isWood ? bm.userData.woodGeo : bm.userData.baseGeo) as THREE.BufferGeometry | undefined;
+      if (targetGeo && bm.geometry !== targetGeo) {
+        bm.geometry = targetGeo;
+      }
+    }
+
+    // Sticker tile materials:
+    // - Glass: translucent glossy colored glass/acrylic (opacity 0.78, roughness 0.08, clearcoat 1.0, perimeter thickness AO)
+    // - Wood: vivid stained open-pore oak/ash (real normalMap + tileRoughnessMap [0.50, 0.86] + crisp seam AO)
+    // - Other skins: unchanged
+    const stickerPbr = isGlass || isWood
+      ? null
+      : skin.stickerTexture
+        ? this.resolvePbrSet(skin.stickerTexture)
+        : this.stickerPbr;
+    const stickerNormal = isGlass ? null : isWood ? this.woodPbr.normalMap : (stickerPbr?.normalMap ?? null);
+    const stickerBump = null;
+    const stickerRoughMap = isGlass ? null : isWood ? this.woodPbr.tileRoughnessMap : (stickerPbr?.roughnessMap ?? null);
+    const stickerEnvMap = isGlass ? this.glassEnvRT.texture : null;
+    const stickerAoMap = this.tileAoTex;
+    const stickerAoIntensity = isGlass
+      ? 0.44
+      : isWood
+        ? 0.58
+        : skin.stickerTexture === 'carbon'
+          ? 0.5
+          : skin.stickerTexture === 'brushed'
+            ? 0.42
+            : 0.46;
+    const stickerTrans = Boolean(skin.stickerTransparent);
+    const stickerOpacity = stickerTrans ? (skin.stickerOpacity ?? 0.78) : 1.0;
+    const stickerNormStrength = isWood
+      ? 0.72
+      : skin.stickerTexture === 'carbon'
+        ? 0.46
+        : skin.stickerTexture === 'brushed'
+          ? 0.38
+          : 0.18;
+
+    for (const [key, mat] of Object.entries(this.stickerMaterials)) {
+      const hex = skin.colors[key as keyof typeof skin.colors];
+      if (!hex) continue;
+      const tileAlbedoMap = isGlass
+        ? null
+        : isWood
+          ? key === 'white'
+            ? this.woodPbr.whiteMap
+            : this.woodPbr.map
+          : (stickerPbr?.map ?? null);
+      const needsUpdate =
+        mat.map !== tileAlbedoMap ||
+        mat.normalMap !== stickerNormal ||
+        mat.bumpMap !== stickerBump ||
+        mat.roughnessMap !== stickerRoughMap ||
+        mat.envMap !== stickerEnvMap ||
+        mat.aoMap !== stickerAoMap ||
+        mat.transparent !== stickerTrans;
+      mat.color.set(hex);
+      mat.roughness = isWood ? 1.0 : key === 'white' ? skin.stickerWhiteRoughness : skin.stickerRoughness;
+      mat.metalness = skin.stickerMetalness;
+      mat.clearcoat = skin.stickerClearcoat;
+      mat.clearcoatRoughness = skin.stickerClearcoatRoughness;
+      mat.envMap = stickerEnvMap;
+      mat.envMapIntensity = skin.stickerEnvIntensity;
+      mat.map = tileAlbedoMap;
+      mat.normalMap = stickerNormal;
+      mat.normalScale.set(stickerNormStrength, stickerNormStrength);
+      mat.bumpMap = stickerBump;
+      mat.bumpScale = 0.0;
+      mat.roughnessMap = stickerRoughMap;
+      mat.aoMap = stickerAoMap;
+      mat.aoMapIntensity = stickerAoIntensity;
+      mat.iridescence = 0.0;
+      mat.transparent = stickerTrans;
+      mat.opacity = stickerOpacity;
+      mat.depthWrite = true;
+      mat.blending = THREE.NormalBlending;
+      if (needsUpdate) mat.needsUpdate = true;
+    }
+
+    // Apply sticker visual scale (slightly tucked inside shell on glass; thin flush wood inlay on wood)
+    const s = skin.stickerScale;
+    const zScale = isWood ? 0.36 : 1.0;
+    for (const mesh of this.stickerMeshes) {
+      if (this.shape === 'pyraminx') {
+        const pyrScale = skin.id === 'stickerless' ? 1.18 : isGlass ? 0.86 : isWood ? 1.04 : 1.0;
+        mesh.scale.set(pyrScale, pyrScale, pyrScale);
+      } else {
+        mesh.scale.set(s, s, zScale);
+      }
+      const targetGeo = (isWood ? mesh.userData.woodGeo : mesh.userData.baseGeo) as THREE.BufferGeometry | undefined;
+      if (targetGeo && mesh.geometry !== targetGeo) {
+        mesh.geometry = targetGeo;
+      }
+    }
+
+    this.requestRender();
+  }
+
+  private clearPuzzleMeshes(): void {
+    this.activeRot = null;
+    this.moveQueue.length = 0;
+    this.drag = null;
+    this.touchPinch.reset();
+    this.controls.enabled = true;
+    this.confettiActive = false;
+    this.confettiMesh.visible = false;
+    this.victoryBounceTime = 0;
+
+    for (const p of this.pieceGroups) {
+      this.puzzleContent.remove(p);
+      this.pivotGroup.remove(p);
+    }
+    this.pieceGroups = [];
+    this.bodyMeshes = [];
+    this.stickerMeshes = [];
+    this.hitMeshes = [];
+
+    if (this.coreGroup) {
+      this.puzzleContent.remove(this.coreGroup);
+      disposeCoreGroup(this.coreGroup);
+      this.coreGroup = null;
+    }
+
+    for (const g of this.disposableGeos) g.dispose();
+    this.disposableGeos = [];
+    this.puzzleContent.position.set(0, 0, 0);
+    this.pivotGroup.rotation.set(0, 0, 0);
+  }
+
+  public buildPuzzle(shape: PuzzleShape, size: CubeSize): void {
+    this.clearPuzzleMeshes();
+    this.shape = shape;
+    this.size = size;
+    this.refreshEnvironmentIntensity();
+
+    if (shape === 'pyraminx') {
+      this.buildPyraminxPuzzle();
+    } else {
+      this.buildGridPuzzle(shape, size);
+    }
+
+    this.setSkin(this.activeSkinId);
+    this.cubeRoot.position.y = 0;
+    this.cubeRoot.rotation.set(0, 0, 0);
+    this.requestRender();
+  }
+
+  private buildGridPuzzle(shape: 'cube' | 'cuboid', size: CubeSize): void {
+    const isCuboid = shape === 'cuboid';
+    const spacing = TOTAL_CUBE_SPAN / size;
+    this.halfStep = spacing * 0.5;
+    const cubieSize = spacing * 0.962;
+    const cornerRadius = cubieSize * 0.095;
+
+    const cubieGeo = new RoundedBoxGeometry(cubieSize, cubieSize, cubieSize, 6, cornerRadius);
+
+    const stickerWidth = cubieSize * 0.79;
+    const stickerShape = createRoundedRectShape(stickerWidth, stickerWidth, stickerWidth * 0.14);
+    const bevelSize = cubieSize * 0.024;
+    const stickerGeo = new THREE.ExtrudeGeometry(stickerShape, {
+      depth: cubieSize * 0.026,
+      bevelEnabled: true,
+      bevelThickness: cubieSize * 0.022,
+      bevelSize,
+      bevelSegments: 5,
+      curveSegments: 12,
+    });
+    stickerGeo.center();
+    normalizeStickerPlanarUVs(stickerGeo, stickerWidth + bevelSize * 2);
+    this.disposableGeos.push(cubieGeo, stickerGeo);
+
+    // Realistic CNC helical-spring internal core (untouched; renderOrder = 0)
+    const reachXZ = isCuboid ? 1.05 : size === 2 ? 0.74 : size === 4 ? 1.1 : 1.02;
+    const reachY = isCuboid ? 0.64 : reachXZ;
+    const radScale = size === 2 ? 0.8 : size === 4 ? 1.08 : 1.0;
+    this.coreGroup = buildCubeCore(this.coreMaterials, reachXZ, reachY, radScale);
+    this.puzzleContent.add(this.coreGroup);
+
+    const stickerOffset = cubieSize * 0.5 - cubieSize * 0.002;
+    const solved = createSolvedGridPuzzle(shape, size);
+
+    let pieceIdx = 0;
+    let stickerIdx = 0;
+    for (const cubieData of solved.cubies) {
+      pieceIdx++;
+      const group = new THREE.Group();
+      group.position.set(
+        cubieData.x * this.halfStep,
+        cubieData.y * this.halfStep,
+        cubieData.z * this.halfStep,
+      );
+      group.userData.cubieId = cubieData.id;
+
+      // Per-cubie wood UV-shifted variant (uniform grain direction, shared material)
+      const bodyWoodGeo = createWoodUvVariantGeometry(cubieGeo, pieceIdx * 13 + size * 7, 0.5);
+      this.disposableGeos.push(bodyWoodGeo);
+
+      const bodyMesh = new THREE.Mesh(cubieGeo, this.bodyMaterial);
+      bodyMesh.castShadow = !this.isSoftwareGl;
+      bodyMesh.receiveShadow = !this.isSoftwareGl;
+      // Outer glass/body shell renders AFTER core (0) and colored tiles (1)
+      bodyMesh.renderOrder = 2;
+      bodyMesh.userData.pieceGroup = group;
+      bodyMesh.userData.baseGeo = cubieGeo;
+      bodyMesh.userData.woodGeo = bodyWoodGeo;
+      group.add(bodyMesh);
+      this.bodyMeshes.push(bodyMesh);
+      this.hitMeshes.push(bodyMesh);
+
+      for (const [faceKey, colorName] of Object.entries(cubieData.stickers) as [FaceKey, string][]) {
+        stickerIdx++;
+        const [nx, ny, nz] = FACE_NORMALS[faceKey];
+        const stWoodGeo = createWoodUvVariantGeometry(stickerGeo, pieceIdx * 29 + stickerIdx * 11, 0.58);
+        this.disposableGeos.push(stWoodGeo);
+
+        const sticker = new THREE.Mesh(stickerGeo, this.stickerMaterials[colorName]);
+        sticker.position.set(nx * stickerOffset, ny * stickerOffset, nz * stickerOffset);
+        // Colored tiles render AFTER core (0) and BEFORE outer glass shell (2)
+        sticker.renderOrder = 1;
+
+        if (faceKey === 'px') sticker.rotation.y = Math.PI / 2;
+        else if (faceKey === 'nx') sticker.rotation.y = -Math.PI / 2;
+        else if (faceKey === 'py') sticker.rotation.x = -Math.PI / 2;
+        else if (faceKey === 'ny') sticker.rotation.x = Math.PI / 2;
+        else if (faceKey === 'nz') sticker.rotation.y = Math.PI;
+
+        sticker.userData.pieceGroup = group;
+        sticker.userData.baseGeo = stickerGeo;
+        sticker.userData.woodGeo = stWoodGeo;
+        group.add(sticker);
+        this.stickerMeshes.push(sticker);
+        this.hitMeshes.push(sticker);
+      }
+
+      this.puzzleContent.add(group);
+      this.pieceGroups.push(group);
+    }
+  }
+
+  private buildPyraminxPuzzle(): void {
+    const defs = getPyraminxPieceDefs();
+    const solved = createSolvedPyraminx();
+
+    // Realistic 4-axis tetrahedral CNC spider core with coiled springs (untouched; renderOrder = 0)
+    this.coreGroup = buildPyraminxCore(this.coreMaterials, 0.94);
+    this.puzzleContent.add(this.coreGroup);
+
+    let stickerIdx = 0;
+    for (let i = 0; i < defs.length; i++) {
+      const def = defs[i];
+      const state = solved.pieces[i];
+      const group = new THREE.Group();
+      group.userData.pyrState = state;
+      group.userData.pieceId = def.id;
+
+      const bodyGeo = buildPyraminxPieceBodyGeometry(def, 0.955, PYR_RADIUS);
+      const bodyWoodGeo = createWoodUvVariantGeometry(bodyGeo, (i + 1) * 19 + 5, 0.5);
+      this.disposableGeos.push(bodyGeo, bodyWoodGeo);
+
+      const bodyMesh = new THREE.Mesh(bodyGeo, this.bodyMaterial);
+      bodyMesh.castShadow = !this.isSoftwareGl;
+      bodyMesh.receiveShadow = !this.isSoftwareGl;
+      // Outer glass/body shell renders AFTER core (0) and colored tiles (1)
+      bodyMesh.renderOrder = 2;
+      bodyMesh.userData.pieceGroup = group;
+      bodyMesh.userData.baseGeo = bodyGeo;
+      bodyMesh.userData.woodGeo = bodyWoodGeo;
+      group.add(bodyMesh);
+      this.bodyMeshes.push(bodyMesh);
+      this.hitMeshes.push(bodyMesh);
+
+      for (const faceIdx of def.outerFaces) {
+        stickerIdx++;
+        const colorName = PYR_FACE_COLORS[faceIdx];
+        const { geometry: stGeo, center } = buildPyraminxStickerGeometry(
+          def,
+          faceIdx,
+          0.955,
+          0.79,
+          0.036,
+          PYR_RADIUS,
+        );
+        const stWoodGeo = createWoodUvVariantGeometry(stGeo, (i + 1) * 37 + stickerIdx * 13, 0.58);
+        this.disposableGeos.push(stGeo, stWoodGeo);
+
+        const sticker = new THREE.Mesh(stGeo, this.stickerMaterials[colorName]);
+        sticker.position.copy(center);
+        // Colored tiles render AFTER core (0) and BEFORE outer glass shell (2)
+        sticker.renderOrder = 1;
+        sticker.userData.pieceGroup = group;
+        sticker.userData.baseGeo = stGeo;
+        sticker.userData.woodGeo = stWoodGeo;
+        group.add(sticker);
+        this.stickerMeshes.push(sticker);
+        this.hitMeshes.push(sticker);
+      }
+
+      this.puzzleContent.add(group);
+      this.pieceGroups.push(group);
+    }
+  }
+
+  public setPhase(phase: GamePhase): void {
+    const prev = this.phase;
+    this.phase = phase;
+    this.pedestalGroup.visible = phase === 'title';
+
+    if (phase === 'title') {
+      this.targetOffset.set(0, -0.35, 0);
+      const pos = (this.shape === 'pyraminx' ? PYR_CAMERA_POS : TITLE_CAMERA_POS).clone();
+      if (this.camera.aspect < 1) {
+        pos.multiplyScalar(Math.min(1.75, 1.02 / this.camera.aspect));
+      }
+      this.cameraTargetPos = pos;
+      this.cubeRoot.position.y = 0;
+    } else if (prev === 'title' && phase === 'playing') {
+      this.targetOffset.set(0, 0, 0);
+      this.cubeRoot.rotation.set(0, 0, 0);
+      const pos = (this.shape === 'pyraminx' ? PYR_CAMERA_POS : DEFAULT_CAMERA_POS).clone();
+      if (this.camera.aspect < 1) {
+        pos.multiplyScalar(Math.min(1.75, 1.02 / this.camera.aspect));
+      }
+      this.cameraTargetPos = pos;
+    }
+    if (phase !== 'playing' && this.drag) {
+      this.cancelDrag();
+    }
+    this.requestRender();
+  }
+
+  public resetCamera(): void {
+    const base =
+      this.shape === 'pyraminx'
+        ? PYR_CAMERA_POS
+        : this.phase === 'title'
+          ? TITLE_CAMERA_POS
+          : DEFAULT_CAMERA_POS;
+    const pos = base.clone();
+    if (this.camera.aspect < 1) {
+      pos.multiplyScalar(Math.min(1.75, 1.02 / this.camera.aspect));
+    }
+    this.cameraTargetPos = pos;
+    this.requestRender();
+  }
+
+  public zoomBy(factor: number): void {
+    const basePos = this.cameraTargetPos ?? this.camera.position;
+    const offset = basePos.clone().sub(this.controls.target);
+    const nextDist = THREE.MathUtils.clamp(
+      offset.length() * factor,
+      this.controls.minDistance,
+      this.controls.maxDistance,
+    );
+    offset.setLength(nextDist);
+    this.cameraTargetPos = this.controls.target.clone().add(offset);
+    this.requestRender();
+  }
+
+  public enqueueMoves(
+    moves: PuzzleMove[],
+    options: { duration?: number; silent?: boolean; source?: MoveSource } = {},
+  ): void {
+    const duration = options.duration ?? 0.2;
+    const silent = options.silent ?? false;
+    const source = options.source ?? 'player';
+    for (const move of moves) {
+      this.moveQueue.push({ move, duration, silent, source });
+    }
+    this.startNextMoveIfIdle();
+    this.requestRender();
+  }
+
+  public highlightLayer(move: PuzzleMove): void {
+    const mat = this.hintRing.material as THREE.MeshBasicMaterial;
+    mat.opacity = 0.85;
+    this.hintRing.visible = true;
+    this.hintRing.position.set(0, 0, 0);
+    this.hintRing.rotation.set(0, 0, 0);
+
+    if (move.kind === 'pyraminx') {
+      const axisVec = getPyrAxisVector(move.axis, _vec3A);
+      this.hintRing.quaternion.setFromUnitVectors(_axisZ, axisVec);
+      this.hintRing.position.copy(axisVec).multiplyScalar(move.layer === 'tip' ? 1.45 : 0.35);
+      const scale = move.layer === 'tip' ? 0.42 : 0.82;
+      this.hintRing.scale.set(scale, scale, 1);
+    } else {
+      this.hintRing.scale.set(1, 1, 1);
+      const offset = move.layer * this.halfStep;
+      if (move.axis === 'x') {
+        this.hintRing.rotation.y = Math.PI / 2;
+        this.hintRing.position.x = offset;
+      } else if (move.axis === 'y') {
+        this.hintRing.rotation.x = Math.PI / 2;
+        this.hintRing.position.y = offset;
+      } else {
+        this.hintRing.position.z = offset;
+      }
+    }
+    this.hintHighlightTimer = 0.55;
+    this.requestRender();
+  }
+
+  public triggerVictoryBurst(): void {
+    this.confettiActive = true;
+    this.confettiTime = 0;
+    this.victoryBounceTime = 0.9;
+    this.confettiMesh.visible = true;
+
+    for (let i = 0; i < CONFETTI_COUNT; i++) {
+      const i3 = i * 3;
+      const angle = Math.random() * Math.PI * 2;
+      const speed = 2.6 + Math.random() * 4.4;
+      this.confettiPos[i3] = (Math.random() - 0.5) * 0.9;
+      this.confettiPos[i3 + 1] = 0.2 + Math.random() * 0.9;
+      this.confettiPos[i3 + 2] = (Math.random() - 0.5) * 0.9;
+
+      this.confettiVel[i3] = Math.cos(angle) * speed;
+      this.confettiVel[i3 + 1] = 3.8 + Math.random() * 4.2;
+      this.confettiVel[i3 + 2] = Math.sin(angle) * speed;
+
+      this.confettiRot[i3] = Math.random() * Math.PI;
+      this.confettiRot[i3 + 1] = Math.random() * Math.PI;
+      this.confettiRot[i3 + 2] = Math.random() * Math.PI;
+
+      this.confettiSpin[i3] = (Math.random() - 0.5) * 10;
+      this.confettiSpin[i3 + 1] = (Math.random() - 0.5) * 10;
+      this.confettiSpin[i3 + 2] = (Math.random() - 0.5) * 10;
+    }
+    this.requestRender();
+  }
+
+  public isBusy(): boolean {
+    return this.activeRot !== null || this.moveQueue.length > 0 || this.drag !== null;
+  }
+
+  private getScaledCoord(group: THREE.Group, axis: Axis): number {
+    const val = axis === 'x' ? group.position.x : axis === 'y' ? group.position.y : group.position.z;
+    return Math.round(val / this.halfStep);
+  }
+
+  private getCubeLayerPieces(axis: Axis, layer: number): THREE.Group[] {
+    return this.pieceGroups.filter((g) => this.getScaledCoord(g, axis) === layer);
+  }
+
+  private getPyrSlicePieces(axis: PyraminxAxis, layer: PyraminxLayer): THREE.Group[] {
+    return this.pieceGroups.filter((g) => {
+      const st = g.userData.pyrState as PyraminxPieceState | undefined;
+      return st ? isPieceInPyraminxSlice(st, axis, layer) : false;
+    });
+  }
+
+  private startNextMoveIfIdle(): void {
+    if (this.activeRot || this.drag || this.moveQueue.length === 0) return;
+    const item = this.moveQueue.shift()!;
+    const { move, duration, silent, source } = item;
+
+    this.pivotGroup.rotation.set(0, 0, 0);
+
+    if (move.kind === 'pyraminx') {
+      const pieces = this.getPyrSlicePieces(move.axis, move.layer);
+      for (const p of pieces) this.pivotGroup.attach(p);
+      this.activeRot = {
+        kind: 'pyraminx',
+        axis: move.axis,
+        layer: move.layer,
+        dir: move.dir,
+        notation: move.notation ?? formatPyraminxNotation(move),
+        startAngle: 0,
+        targetAngle: move.dir * ((2 * Math.PI) / 3),
+        duration,
+        elapsed: 0,
+        commit: true,
+        silent,
+        source,
+        pieces,
+      };
+      if (!silent) this.callbacks.onMoveStart?.(duration, source);
+      return;
+    }
+
+    const qt: 1 | 2 = move.quarterTurns ?? 1;
+    const pieces = this.getCubeLayerPieces(move.axis, move.layer);
+    for (const p of pieces) this.pivotGroup.attach(p);
+    this.activeRot = {
+      kind: 'cube',
+      axis: move.axis,
+      layer: move.layer,
+      dir: move.dir,
+      quarterTurns: qt,
+      notation: move.notation ?? formatMoveNotation(move, this.size, this.shape),
+      startAngle: 0,
+      targetAngle: move.dir * (Math.PI / 2) * qt,
+      duration,
+      elapsed: 0,
+      commit: true,
+      silent,
+      source,
+      pieces,
+    };
+    if (!silent) this.callbacks.onMoveStart?.(duration, source);
+  }
+
+  private finishActiveRotation(): void {
+    if (!this.activeRot) return;
+    const rot = this.activeRot;
+    this.activeRot = null;
+
+    this.pivotGroup.rotation.set(0, 0, 0);
+    if (rot.kind === 'pyraminx') {
+      const axisVec = getPyrAxisVector(rot.axis, _vec3A);
+      this.pivotGroup.rotateOnAxis(axisVec, rot.targetAngle);
+      this.pivotGroup.updateMatrixWorld(true);
+
+      const axisIdx = PYR_AXIS_INDEX[rot.axis];
+      for (const p of rot.pieces) {
+        this.puzzleContent.attach(p);
+        if (rot.commit) {
+          const st = p.userData.pyrState as PyraminxPieceState;
+          const nextVerts = st.vertices.map((v) => permuteBary(v, axisIdx, rot.dir));
+          const mins: [number, number, number, number] = [3, 3, 3, 3];
+          for (const v of nextVerts) {
+            for (let i = 0; i < 4; i++) if (v[i] < mins[i]) mins[i] = v[i];
+          }
+          const nextStickers: Partial<Record<number, typeof st.stickers[number]>> = {};
+          for (const [kStr, col] of Object.entries(st.stickers)) {
+            if (!col) continue;
+            nextStickers[permuteIndex(Number(kStr), axisIdx, rot.dir)] = col;
+          }
+          st.vertices = nextVerts;
+          st.axisLevel = mins;
+          st.stickers = nextStickers;
+        }
+      }
+      this.pivotGroup.rotation.set(0, 0, 0);
+
+      if (!rot.silent) {
+        if (rot.commit) {
+          const committed: PyraminxMove = {
+            kind: 'pyraminx',
+            axis: rot.axis,
+            layer: rot.layer,
+            dir: rot.dir,
+            notation: rot.notation,
+          };
+          this.callbacks.onMoveCommitted(committed, rot.source);
+        } else {
+          this.callbacks.onMoveCanceled?.();
+        }
+      }
+    } else {
+      this.pivotGroup.rotateOnAxis(getAxisVector(rot.axis), rot.targetAngle);
+      this.pivotGroup.updateMatrixWorld(true);
+
+      for (const p of rot.pieces) {
+        this.puzzleContent.attach(p);
+        p.position.set(
+          Math.round(p.position.x / this.halfStep) * this.halfStep,
+          Math.round(p.position.y / this.halfStep) * this.halfStep,
+          Math.round(p.position.z / this.halfStep) * this.halfStep,
+        );
+        snapQuaternionToOrthogonal(p.quaternion);
+      }
+      this.pivotGroup.rotation.set(0, 0, 0);
+
+      if (!rot.silent) {
+        if (rot.commit) {
+          const committed: CubeMove = {
+            axis: rot.axis,
+            layer: rot.layer,
+            dir: rot.dir,
+            quarterTurns: rot.quarterTurns,
+            notation: rot.notation,
+          };
+          this.callbacks.onMoveCommitted(committed, rot.source);
+        } else {
+          this.callbacks.onMoveCanceled?.();
+        }
+      }
+    }
+
+    this.startNextMoveIfIdle();
+  }
+
+  private updatePointerNdc(clientX: number, clientY: number): void {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    this.pointerNdc.x = ((clientX - rect.left) / Math.max(rect.width, 1)) * 2 - 1;
+    this.pointerNdc.y = -((clientY - rect.top) / Math.max(rect.height, 1)) * 2 + 1;
+  }
+
+  private handlePointerDown = (e: PointerEvent): void => {
+    const isTouch = e.pointerType === 'touch';
+    if (isTouch) {
+      const pinch = this.touchPinch.onPointerDown(e.pointerId, e.clientX, e.clientY);
+      if (pinch.blockFaceDrag) {
+        this.cancelDrag(false);
+        this.controls.enabled = false;
+        this.cameraTargetPos = null;
+        this.requestRender();
+        return;
+      }
+    }
+
+    if (
+      (!isTouch && e.button !== 0) ||
+      (isTouch && e.button !== 0 && e.button !== -1) ||
+      this.phase !== 'playing' ||
+      this.activeRot ||
+      this.moveQueue.length > 0
+    ) {
+      return;
+    }
+
+    this.updatePointerNdc(e.clientX, e.clientY);
+    this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+    const hits = this.raycaster.intersectObjects(this.hitMeshes, false);
+    if (hits.length === 0) return;
+
+    const hit = hits[0];
+    const pieceGroup = hit.object.userData.pieceGroup as THREE.Group | undefined;
+    if (!pieceGroup || !hit.face) return;
+
+    _vec3A.copy(hit.face.normal).transformDirection(hit.object.matrixWorld);
+    _mat4.copy(this.puzzleContent.matrixWorld).invert();
+    _vec3A.transformDirection(_mat4).normalize();
+
+    this.controls.enabled = false;
+    this.cameraTargetPos = null;
+
+    if (this.shape === 'pyraminx') {
+      const pieceState = pieceGroup.userData.pyrState as PyraminxPieceState;
+      let bestNormal = new THREE.Vector3(...PYR_FACE_NORMALS[0]);
+      let bestDot = -Infinity;
+      for (const fn of PYR_FACE_NORMALS) {
+        const d = _vec3A.x * fn[0] + _vec3A.y * fn[1] + _vec3A.z * fn[2];
+        if (d > bestDot) {
+          bestDot = d;
+          bestNormal.set(fn[0], fn[1], fn[2]);
+        }
+      }
+      this.drag = {
+        kind: 'pyraminx',
+        pointerId: e.pointerId,
+        pieceGroup,
+        pieceState,
+        hitNormal: bestNormal,
+        hitPoint: hit.point.clone(),
+        startX: e.clientX,
+        startY: e.clientY,
+        lockedAxis: null,
+        lockedLayer: 'body',
+        screenTangent: new THREE.Vector2(),
+        dragAngle: 0,
+        lastTickAngle: 0,
+        lastMoveMs: performance.now(),
+        crossedThreshold: false,
+        pivotPieces: [],
+        isTouch,
+      };
+      return;
+    }
+
+    const ax = Math.abs(_vec3A.x);
+    const ay = Math.abs(_vec3A.y);
+    const az = Math.abs(_vec3A.z);
+    const snappedNormal = new THREE.Vector3(
+      ax >= ay && ax >= az ? Math.sign(_vec3A.x) : 0,
+      ay > ax && ay >= az ? Math.sign(_vec3A.y) : 0,
+      az > ax && az > ay ? Math.sign(_vec3A.z) : 0,
+    );
+
+    this.drag = {
+      kind: 'cube',
+      pointerId: e.pointerId,
+      pieceGroup,
+      cubieCoords: [
+        this.getScaledCoord(pieceGroup, 'x'),
+        this.getScaledCoord(pieceGroup, 'y'),
+        this.getScaledCoord(pieceGroup, 'z'),
+      ],
+      hitNormal: snappedNormal,
+      hitPoint: hit.point.clone(),
+      startX: e.clientX,
+      startY: e.clientY,
+      lockedAxis: null,
+      lockedLayer: 0,
+      lockedQuarterTurns: 1,
+      screenTangent: new THREE.Vector2(),
+      dragAngle: 0,
+      lastTickAngle: 0,
+      lastMoveMs: performance.now(),
+      crossedThreshold: false,
+      pivotPieces: [],
+      isTouch,
+    };
+  };
+
+  private handlePointerMove = (e: PointerEvent): void => {
+    if (e.pointerType === 'touch') {
+      const pinchMove = this.touchPinch.onPointerMove(e.pointerId, e.clientX, e.clientY);
+      if (pinchMove) {
+        this.cameraTargetPos = null;
+        _vec3A.copy(this.camera.position).sub(this.controls.target);
+        const currDist = _vec3A.length();
+        const nextDist = computeZoomDistance(
+          currDist,
+          pinchMove.prevDistance,
+          pinchMove.nextDistance,
+          this.controls.minDistance,
+          this.controls.maxDistance,
+        );
+        if (currDist > 1e-4) {
+          _vec3A.multiplyScalar(nextDist / currDist);
+          this.camera.position.copy(this.controls.target).add(_vec3A);
+          this.controls.update();
+          this.requestRender();
+        }
+        return;
+      }
+      if (this.touchPinch.isPinching) return;
+    }
+
+    if (!this.drag || e.pointerId !== this.drag.pointerId) return;
+
+    const dx = e.clientX - this.drag.startX;
+    const dy = e.clientY - this.drag.startY;
+    const dist = Math.hypot(dx, dy);
+    const dragLockThreshold = this.drag.isTouch ? 14 : 9;
+    const rect = this.renderer.domElement.getBoundingClientRect();
+
+    if (this.drag.kind === 'pyraminx') {
+      const d = this.drag;
+      if (!d.lockedAxis) {
+        if (dist < dragLockThreshold) return;
+        const st = d.pieceState;
+        const candidates: Array<{ axis: PyraminxAxis; layer: PyraminxLayer }> = [];
+        for (let i = 0; i < 4; i++) {
+          const axName = PYR_INDEX_AXIS[i];
+          if (st.type === 'tip' && st.axisLevel[i] >= 2) {
+            candidates.push({ axis: axName, layer: 'tip' });
+          } else if (st.type !== 'tip' && st.axisLevel[i] >= 1) {
+            candidates.push({ axis: axName, layer: 'body' });
+          }
+        }
+        if (candidates.length === 0) return;
+
+        let best = candidates[0];
+        let bestScore = -1;
+        const bestScreenDir = new THREE.Vector2(1, 0);
+
+        for (const cand of candidates) {
+          const av = getPyrAxisVector(cand.axis, _vec3C);
+          _vec3B.crossVectors(av, d.hitNormal);
+          if (_vec3B.lengthSq() < 1e-4) continue;
+          _vec3B.normalize();
+
+          _vec3A.copy(d.hitPoint).project(this.camera);
+          const p2 = d.hitPoint.clone().addScaledVector(_vec3B, 0.5).project(this.camera);
+          const sx = ((p2.x - _vec3A.x) * rect.width) / 2;
+          const sy = (-(p2.y - _vec3A.y) * rect.height) / 2;
+          const sLen = Math.hypot(sx, sy);
+          if (sLen < 1e-4) continue;
+          const ux = sx / sLen;
+          const uy = sy / sLen;
+          const score = Math.abs(dx * ux + dy * uy);
+          if (score > bestScore) {
+            bestScore = score;
+            best = cand;
+            bestScreenDir.set(ux, uy);
+          }
+        }
+
+        d.lockedAxis = best.axis;
+        d.lockedLayer = best.layer;
+        d.screenTangent.copy(bestScreenDir);
+        const slicePieces = this.getPyrSlicePieces(best.axis, best.layer);
+        d.pivotPieces = slicePieces;
+        d.lastMoveMs = performance.now();
+        this.pivotGroup.rotation.set(0, 0, 0);
+        for (const p of slicePieces) this.pivotGroup.attach(p);
+        this.callbacks.onDragEngage?.();
+      }
+
+      const proj = dx * d.screenTangent.x + dy * d.screenTangent.y;
+      const angle = THREE.MathUtils.clamp(proj / 120, (-2 * Math.PI) / 3, (2 * Math.PI) / 3);
+      const nowMs = performance.now();
+      const dtSec = Math.max(0.008, (nowMs - d.lastMoveMs) / 1000);
+      const speed01 = Math.min(1, Math.abs(angle - d.dragAngle) / (dtSec * 6.0));
+      d.lastMoveMs = nowMs;
+      d.dragAngle = angle;
+
+      const overThreshold = Math.abs(angle) >= 0.22;
+      if (overThreshold && !d.crossedThreshold) {
+        d.crossedThreshold = true;
+        d.lastTickAngle = angle;
+        this.callbacks.onDragTick?.(speed01, true);
+      } else {
+        if (!overThreshold) d.crossedThreshold = false;
+        if (Math.abs(angle - d.lastTickAngle) >= 0.24) {
+          d.lastTickAngle = angle;
+          this.callbacks.onDragTick?.(speed01, false);
+        }
+      }
+
+      this.pivotGroup.rotation.set(0, 0, 0);
+      this.pivotGroup.rotateOnAxis(getPyrAxisVector(d.lockedAxis, _vec3A), angle);
+      this.requestRender();
+      return;
+    }
+
+    const d = this.drag;
+    if (!d.lockedAxis) {
+      if (dist < dragLockThreshold) return;
+      const candidateAxes: Axis[] = (['x', 'y', 'z'] as Axis[]).filter(
+        (a) => Math.abs(getAxisVector(a).dot(d.hitNormal)) < 0.5,
+      );
+
+      let bestAxis: Axis = candidateAxes[0];
+      let bestScore = -1;
+      const bestScreenDir = new THREE.Vector2(1, 0);
+
+      for (const axis of candidateAxes) {
+        _vec3B.copy(getAxisVector(axis)).cross(d.hitNormal).normalize();
+        _vec3A.copy(d.hitPoint).project(this.camera);
+        _vec3C.copy(d.hitPoint).addScaledVector(_vec3B, 0.5).project(this.camera);
+
+        const sx = ((_vec3C.x - _vec3A.x) * rect.width) / 2;
+        const sy = (-(_vec3C.y - _vec3A.y) * rect.height) / 2;
+        const sLen = Math.hypot(sx, sy);
+        if (sLen < 1e-4) continue;
+
+        const ux = sx / sLen;
+        const uy = sy / sLen;
+        const score = Math.abs(dx * ux + dy * uy);
+        if (score > bestScore) {
+          bestScore = score;
+          bestAxis = axis;
+          bestScreenDir.set(ux, uy);
+        }
+      }
+
+      d.lockedAxis = bestAxis;
+      const axisIndex = bestAxis === 'x' ? 0 : bestAxis === 'y' ? 1 : 2;
+      d.lockedLayer = d.cubieCoords[axisIndex];
+      d.lockedQuarterTurns = this.shape === 'cuboid' && bestAxis !== 'y' ? 2 : 1;
+      d.screenTangent.copy(bestScreenDir);
+      d.lastMoveMs = performance.now();
+
+      const layerPieces = this.getCubeLayerPieces(bestAxis, d.lockedLayer);
+      d.pivotPieces = layerPieces;
+      this.pivotGroup.rotation.set(0, 0, 0);
+      for (const p of layerPieces) this.pivotGroup.attach(p);
+      this.callbacks.onDragEngage?.();
+    }
+
+    const proj = dx * d.screenTangent.x + dy * d.screenTangent.y;
+    const maxAngle = d.lockedQuarterTurns === 2 ? Math.PI : Math.PI / 2;
+    const angle = THREE.MathUtils.clamp(proj / 135, -maxAngle, maxAngle);
+    const nowMs = performance.now();
+    const dtSec = Math.max(0.008, (nowMs - d.lastMoveMs) / 1000);
+    const speed01 = Math.min(1, Math.abs(angle - d.dragAngle) / (dtSec * 6.0));
+    d.lastMoveMs = nowMs;
+    d.dragAngle = angle;
+
+    const overThreshold = Math.abs(angle) >= 0.22;
+    if (overThreshold && !d.crossedThreshold) {
+      d.crossedThreshold = true;
+      d.lastTickAngle = angle;
+      this.callbacks.onDragTick?.(speed01, true);
+    } else {
+      if (!overThreshold) d.crossedThreshold = false;
+      if (Math.abs(angle - d.lastTickAngle) >= 0.24) {
+        d.lastTickAngle = angle;
+        this.callbacks.onDragTick?.(speed01, false);
+      }
+    }
+
+    this.pivotGroup.rotation.set(0, 0, 0);
+    this.pivotGroup.rotateOnAxis(getAxisVector(d.lockedAxis), angle);
+    this.requestRender();
+  };
+
+  private handlePointerUp = (e: PointerEvent): void => {
+    if (e.pointerType === 'touch') {
+      const res = this.touchPinch.onPointerUp(e.pointerId);
+      if (res.exitedPinch) {
+        this.controls.enabled = true;
+        this.requestRender();
+        return;
+      }
+      if (this.touchPinch.isPinching) return;
+    }
+
+    if (!this.drag || e.pointerId !== this.drag.pointerId) return;
+    const d = this.drag;
+    this.drag = null;
+    this.controls.enabled = true;
+
+    if (!d.lockedAxis) {
+      this.requestRender();
+      return;
+    }
+
+    const threshold = 0.22;
+    const commit = Math.abs(d.dragAngle) >= threshold;
+    const dir: Direction = d.dragAngle >= 0 ? 1 : -1;
+
+    const releaseDuration =
+      d.kind === 'pyraminx'
+        ? commit
+          ? 0.16
+          : 0.12
+        : commit
+          ? d.lockedQuarterTurns === 2
+            ? 0.2
+            : 0.14
+          : 0.12;
+
+    if (d.kind === 'pyraminx') {
+      const targetAngle = commit ? dir * ((2 * Math.PI) / 3) : 0;
+      this.activeRot = {
+        kind: 'pyraminx',
+        axis: d.lockedAxis,
+        layer: d.lockedLayer,
+        dir,
+        notation: formatPyraminxNotation({
+          kind: 'pyraminx',
+          axis: d.lockedAxis,
+          layer: d.lockedLayer,
+          dir,
+        }),
+        startAngle: d.dragAngle,
+        targetAngle,
+        duration: releaseDuration,
+        elapsed: 0,
+        commit,
+        silent: false,
+        source: 'player',
+        pieces: d.pivotPieces,
+      };
+    } else {
+      const targetAngle = commit ? dir * (Math.PI / 2) * d.lockedQuarterTurns : 0;
+      this.activeRot = {
+        kind: 'cube',
+        axis: d.lockedAxis,
+        layer: d.lockedLayer,
+        dir,
+        quarterTurns: d.lockedQuarterTurns,
+        notation: formatMoveNotation(
+          { axis: d.lockedAxis, layer: d.lockedLayer, dir, quarterTurns: d.lockedQuarterTurns },
+          this.size,
+          this.shape,
+        ),
+        startAngle: d.dragAngle,
+        targetAngle,
+        duration: releaseDuration,
+        elapsed: 0,
+        commit,
+        silent: false,
+        source: 'player',
+        pieces: d.pivotPieces,
+      };
+    }
+    this.callbacks.onMoveStart?.(releaseDuration, commit ? 'player' : 'cancel');
+    this.requestRender();
+  };
+
+  private cancelDrag(restoreControls = true): void {
+    if (!this.drag) {
+      if (restoreControls) this.controls.enabled = true;
+      return;
+    }
+    const d = this.drag;
+    this.drag = null;
+    if (restoreControls) this.controls.enabled = true;
+    if (d.lockedAxis && d.pivotPieces.length > 0) {
+      this.pivotGroup.rotation.set(0, 0, 0);
+      for (const p of d.pivotPieces) this.puzzleContent.attach(p);
+      this.requestRender();
+    }
+  }
+
+  private handleWindowBlur = (): void => {
+    this.touchPinch.reset();
+    this.cancelDrag(true);
+  };
+
+  private handleContextLost = (e: Event): void => {
+    e.preventDefault();
+    this.callbacks.onWebGLContextLost?.();
+  };
+
+  private handleResize(): void {
+    if (this.disposed) return;
+    const width = Math.max(this.container.clientWidth, 1);
+    const height = Math.max(this.container.clientHeight, 1);
+    const prevAspect = this.camera.aspect;
+    const nextAspect = width / height;
+    this.camera.aspect = nextAspect;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(width, height);
+
+    if ((prevAspect >= 1 && nextAspect < 1) || (prevAspect < 1 && nextAspect >= 1)) {
+      const base =
+        this.shape === 'pyraminx'
+          ? PYR_CAMERA_POS
+          : this.phase === 'title'
+            ? TITLE_CAMERA_POS
+            : DEFAULT_CAMERA_POS;
+      this.camera.position.copy(base);
+      if (nextAspect < 1) {
+        this.camera.position.multiplyScalar(Math.min(1.75, 1.02 / nextAspect));
+      }
+      this.controls.update();
+    }
+    this.requestRender();
+  }
+
+  private updateScene(dt: number): boolean {
+    let keepAnimating = false;
+
+    if (this.phase === 'title') {
+      this.elapsedTitle += dt;
+      this.cubeRoot.rotation.y += dt * 0.42;
+      this.cubeRoot.rotation.x = Math.sin(this.elapsedTitle * 0.55) * 0.08;
+      this.cubeRoot.position.y = Math.sin(this.elapsedTitle * 1.1) * 0.09;
+      keepAnimating = !this.isSoftwareGl;
+    }
+
+    if (this.cameraTargetPos) {
+      const k = 1 - Math.exp(-7 * dt);
+      this.camera.position.lerp(this.cameraTargetPos, k);
+      this.controls.target.lerp(this.targetOffset, k);
+      if (
+        this.camera.position.distanceTo(this.cameraTargetPos) < 0.03 &&
+        this.controls.target.distanceTo(this.targetOffset) < 0.02
+      ) {
+        this.camera.position.copy(this.cameraTargetPos);
+        this.controls.target.copy(this.targetOffset);
+        this.cameraTargetPos = null;
+      } else {
+        keepAnimating = true;
+      }
+    }
+
+    if (this.activeRot) {
+      this.activeRot.elapsed += dt;
+      const t = Math.min(1, this.activeRot.elapsed / Math.max(this.activeRot.duration, 0.01));
+      const eased = 1 - Math.pow(1 - t, 3);
+      const angle = THREE.MathUtils.lerp(this.activeRot.startAngle, this.activeRot.targetAngle, eased);
+
+      this.pivotGroup.rotation.set(0, 0, 0);
+      if (this.activeRot.kind === 'pyraminx') {
+        this.pivotGroup.rotateOnAxis(getPyrAxisVector(this.activeRot.axis, _vec3A), angle);
+      } else {
+        this.pivotGroup.rotateOnAxis(getAxisVector(this.activeRot.axis), angle);
+      }
+
+      if (t >= 1) this.finishActiveRotation();
+      if (this.activeRot || this.moveQueue.length > 0) keepAnimating = true;
+    }
+
+    if (this.hintHighlightTimer > 0) {
+      this.hintHighlightTimer = Math.max(0, this.hintHighlightTimer - dt);
+      const mat = this.hintRing.material as THREE.MeshBasicMaterial;
+      mat.opacity = (this.hintHighlightTimer / 0.55) * 0.85;
+      if (this.hintHighlightTimer === 0) this.hintRing.visible = false;
+      else keepAnimating = true;
+    }
+
+    if (this.victoryBounceTime > 0) {
+      this.victoryBounceTime = Math.max(0, this.victoryBounceTime - dt);
+      const p = 1 - this.victoryBounceTime / 0.9;
+      this.cubeRoot.position.y = Math.sin(p * Math.PI * 2) * Math.exp(-p * 2.5) * 0.35;
+      if (this.victoryBounceTime === 0) this.cubeRoot.position.y = 0;
+      else keepAnimating = true;
+    }
+
+    if (this.confettiActive) {
+      this.confettiTime += dt;
+      for (let i = 0; i < CONFETTI_COUNT; i++) {
+        const i3 = i * 3;
+        this.confettiVel[i3 + 1] -= 9.5 * dt;
+        this.confettiPos[i3] += this.confettiVel[i3] * dt;
+        this.confettiPos[i3 + 1] += this.confettiVel[i3 + 1] * dt;
+        this.confettiPos[i3 + 2] += this.confettiVel[i3 + 2] * dt;
+
+        this.confettiRot[i3] += this.confettiSpin[i3] * dt;
+        this.confettiRot[i3 + 1] += this.confettiSpin[i3 + 1] * dt;
+        this.confettiRot[i3 + 2] += this.confettiSpin[i3 + 2] * dt;
+
+        const fade = Math.max(0, 1 - Math.max(0, this.confettiTime - 1.5) / 1.2);
+        _vec3A.set(this.confettiPos[i3], this.confettiPos[i3 + 1], this.confettiPos[i3 + 2]);
+        _euler.set(this.confettiRot[i3], this.confettiRot[i3 + 1], this.confettiRot[i3 + 2]);
+        _quat.setFromEuler(_euler);
+        _vec3B.set(fade, fade, fade);
+        _mat4.compose(_vec3A, _quat, _vec3B);
+        this.confettiMesh.setMatrixAt(i, _mat4);
+      }
+      this.confettiMesh.instanceMatrix.needsUpdate = true;
+      if (this.confettiTime > 2.75) {
+        this.confettiActive = false;
+        this.confettiMesh.visible = false;
+      } else {
+        keepAnimating = true;
+      }
+    }
+
+    if (this.controls.update()) keepAnimating = true;
+    return keepAnimating;
+  }
+
+  private afterDraw(cb: () => void): void {
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    if (typeof gl.fenceSync === 'function') {
+      const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl.flush();
+      const poll = () => {
+        if (this.disposed) {
+          if (sync) gl.deleteSync(sync);
+          return;
+        }
+        const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
+        if (state === gl.UNSIGNALED) {
+          this.frameId = window.setTimeout(poll, 5);
+        } else {
+          if (sync) gl.deleteSync(sync);
+          this.frameId = window.setTimeout(cb, 80);
+        }
+      };
+      this.frameId = window.setTimeout(poll, 5);
+    } else {
+      this.frameId = window.setTimeout(cb, 80);
+    }
+  }
+
+  public requestRender(): void {
+    if (this.disposed) return;
+    if (this.renderBusy) {
+      this.renderDirty = true;
+      return;
+    }
+    this.renderBusy = true;
+    this.frameId = requestAnimationFrame(() => {
+      if (this.disposed) return;
+      this.renderDirty = false;
+      const now = performance.now();
+      const dt = Math.min(Math.max((now - this.lastTickMs) / 1000, 0.001), 0.05);
+      this.lastTickMs = now;
+
+      const more = this.updateScene(dt);
+      this.renderer.render(this.scene, this.camera);
+
+      const done = () => {
+        this.renderBusy = false;
+        if (this.disposed) return;
+        if (this.renderDirty || more) this.requestRender();
+      };
+
+      if (this.isSoftwareGl) this.afterDraw(done);
+      else done();
+    });
+  }
+
+  public dispose(): void {
+    this.disposed = true;
+    cancelAnimationFrame(this.frameId);
+    window.clearTimeout(this.frameId);
+    this.resizeObserver.disconnect();
+
+    const dom = this.renderer.domElement;
+    dom.removeEventListener('pointerdown', this.handlePointerDown, true);
+    window.removeEventListener('pointermove', this.handlePointerMove);
+    window.removeEventListener('pointerup', this.handlePointerUp);
+    window.removeEventListener('pointercancel', this.handlePointerUp);
+    window.removeEventListener('blur', this.handleWindowBlur);
+    dom.removeEventListener('webglcontextlost', this.handleContextLost);
+
+    this.clearPuzzleMeshes();
+    this.controls.dispose();
+    this.envRT.dispose();
+    this.glassEnvRT.dispose();
+    this.polymerPbr.dispose();
+    this.stickerPbr.dispose();
+    this.carbonPbr.dispose();
+    this.woodPbr.dispose();
+    this.brushedPbr.dispose();
+    this.coreMetalPbr.dispose();
+    this.tileAoTex.dispose();
+    this.glassNormalTex.dispose();
+    this.shadowTex.dispose();
+    this.floorFadeTex.dispose();
+    this.skyMat.dispose();
+    this.floorMat.dispose();
+    this.plinthMat.dispose();
+    this.trimMat.dispose();
+    this.shadowMat.dispose();
+    this.bodyMaterial.dispose();
+    disposeCoreMaterials(this.coreMaterials);
+    Object.values(this.stickerMaterials).forEach((m) => m.dispose());
+    this.confettiMesh.geometry.dispose();
+    (this.confettiMesh.material as THREE.Material).dispose();
+    this.renderer.dispose();
+    if (dom.parentNode) dom.parentNode.removeChild(dom);
+  }
+}

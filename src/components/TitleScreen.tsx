@@ -1,0 +1,257 @@
+import React from 'react';
+import { BestRecord, CubeSize, PUZZLE_SHAPES, PuzzleShape } from '../game/types';
+import { formatTime } from '../game/cubeLogic';
+import { SCENE_THEMES, ThemeId, getThemeById } from '../game/themes';
+import { CUBE_SKINS, SkinId } from '../game/skins';
+
+interface TitleScreenProps {
+  shape: PuzzleShape;
+  size: CubeSize;
+  themeId: ThemeId;
+  skinId: SkinId;
+  best: BestRecord | null;
+  label: string;
+  onStart: () => void;
+  onSelectShape: (shape: PuzzleShape) => void;
+  onSelectSize: (size: CubeSize) => void;
+  onSelectTheme: (themeId: ThemeId) => void;
+  onSelectSkin: (skinId: SkinId) => void;
+}
+
+const SIZES: CubeSize[] = [2, 3, 4];
+
+export const TitleScreen: React.FC<TitleScreenProps> = ({
+  shape,
+  size,
+  themeId,
+  skinId,
+  best,
+  label,
+  onStart,
+  onSelectShape,
+  onSelectSize,
+  onSelectTheme,
+  onSelectSkin,
+}) => {
+  const isLight = getThemeById(themeId).uiMode === 'light';
+  const panelStyle: React.CSSProperties = {
+    backgroundColor: isLight ? 'rgba(255, 255, 255, 0.92)' : 'rgba(18, 24, 34, 0.90)',
+    border: isLight
+      ? '1px solid rgba(15, 23, 42, 0.14)'
+      : '1px solid rgba(148, 163, 184, 0.22)',
+  };
+  const wellCls = isLight ? 'bg-[#edf2f7]' : 'bg-[#0e141f]';
+  const dividerCls = isLight ? 'bg-[#cbd5e1]' : 'bg-[#2f3b4e]';
+
+  return (
+    <div className="fixed inset-0 z-20 pointer-events-none flex flex-col justify-between p-4 sm:p-8">
+      {/* Top-left emblem, title, primary Start CTA */}
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="max-w-sm pointer-events-auto">
+          <div className="flex items-center gap-3 mb-2">
+            <svg
+              width="42"
+              height="42"
+              viewBox="0 0 48 48"
+              fill="none"
+              aria-hidden="true"
+              className="shrink-0"
+            >
+              <path d="M24 4L42 14.2V33.8L24 44L6 33.8V14.2L24 4Z" fill="#0f1218" />
+              <path d="M24 7.5L38 15.5L24 23.4L10 15.5L24 7.5Z" fill="#eceff4" />
+              <path d="M9.5 18L22.5 25.4V40L9.5 32.6V18Z" fill="#1658d4" />
+              <path d="M25.5 25.4L38.5 18V25.2L25.5 32.6V25.4Z" fill="#c81e26" />
+              <path d="M25.5 33.2L38.5 25.8V32.6L25.5 40V33.2Z" fill="#f0b808" />
+              <path d="M17 11.5L31 19.4" stroke="#0f1218" strokeWidth="1.5" />
+              <path d="M31 11.5L17 19.4" stroke="#0f1218" strokeWidth="1.5" />
+              <path d="M16 21.7V36.3" stroke="#0f1218" strokeWidth="1.5" />
+              <path d="M32 21.7V36.3" stroke="#0f1218" strokeWidth="1.5" />
+              <path d="M9.5 25.4L22.5 32.8" stroke="#0f1218" strokeWidth="1.5" />
+            </svg>
+            <h1
+              className={`text-3xl sm:text-5xl font-bold tracking-tight leading-none ${
+                isLight ? 'text-[#141820]' : 'text-[#f4f6f9]'
+              }`}
+              style={{ fontFamily: 'var(--font-display)' }}
+            >
+              Куб 3D
+            </h1>
+          </div>
+
+          <p
+            className={`text-xs sm:text-[15px] leading-relaxed mb-4 ${
+              isLight ? 'text-[#434d5e]' : 'text-[#b4bfd0]'
+            }`}
+          >
+            Куб, кубоид 3×3×2 и пирамидка — вращайте грани и ставьте рекорды.
+          </p>
+
+          <div className="flex flex-wrap items-center gap-4">
+            <button
+              type="button"
+              data-start="true"
+              onClick={onStart}
+              className="px-7 sm:px-8 py-3 rounded-xl bg-[#2563eb] hover:bg-[#1d4ed8] active:scale-[0.99] text-white text-sm sm:text-[15px] font-semibold shadow-lg transition-all cursor-pointer whitespace-nowrap shrink-0"
+            >
+              Начать
+            </button>
+
+            {best && (
+              <div className={`text-xs tabular-nums ${isLight ? 'text-[#475264]' : 'text-[#a8b4c7]'}`}>
+                <div
+                  className={`uppercase tracking-wider text-[10px] font-semibold ${
+                    isLight ? 'text-[#647082]' : 'text-[#7d8b9f]'
+                  }`}
+                >
+                  Рекорд {label}
+                </div>
+                <div
+                  className={`text-sm font-semibold font-mono ${
+                    isLight ? 'text-[#141820]' : 'text-[#f4f6f9]'
+                  }`}
+                >
+                  {formatTime(best.timeMs)} · {best.moves} х.
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Cohesive bottom studio selector dock */}
+      <div className="flex flex-col items-center gap-2">
+        <div
+          className="pointer-events-auto rounded-2xl p-2 flex flex-col gap-2 max-w-[94vw] shadow-[0_14px_38px_-12px_rgba(0,0,0,0.4)]"
+          style={panelStyle}
+        >
+          {/* Row 1: Shape, Size (when cube), Studio backgrounds */}
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <div
+              className={`inline-flex items-center gap-0.5 p-0.5 rounded-xl ${wellCls}`}
+              role="group"
+              aria-label="Фигура головоломки"
+            >
+              {PUZZLE_SHAPES.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-pressed={shape === item.id}
+                  onClick={() => onSelectShape(item.id)}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    shape === item.id
+                      ? isLight
+                        ? 'bg-white text-[#0f172a] shadow-xs'
+                        : 'bg-[#2a364a] text-[#f8fafc] shadow-xs'
+                      : isLight
+                        ? 'text-[#475569] hover:text-[#0f172a]'
+                        : 'text-[#94a3b8] hover:text-[#f8fafc]'
+                  }`}
+                >
+                  {item.shortLabel}
+                </button>
+              ))}
+            </div>
+
+            {shape === 'cube' && (
+              <div
+                className={`inline-flex items-center gap-0.5 p-0.5 rounded-xl ${wellCls}`}
+                role="group"
+                aria-label="Размер кубика"
+              >
+                {SIZES.map((s) => (
+                  <button
+                    key={s}
+                    type="button"
+                    onClick={() => onSelectSize(s)}
+                    className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      size === s
+                        ? isLight
+                          ? 'bg-white text-[#0f172a] shadow-xs'
+                          : 'bg-[#2a364a] text-[#f8fafc] shadow-xs'
+                        : isLight
+                          ? 'text-[#475569] hover:text-[#0f172a]'
+                          : 'text-[#94a3b8] hover:text-[#f8fafc]'
+                    }`}
+                  >
+                    {s}×{s}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div className={`w-px h-5 hidden sm:block ${dividerCls}`} aria-hidden="true" />
+
+            <div className="inline-flex items-center gap-1.5" role="group" aria-label="Выбор фона">
+              {SCENE_THEMES.map((t) => {
+                const active = t.id === themeId;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    aria-label={`Фон: ${t.label}`}
+                    title={t.label}
+                    aria-pressed={active}
+                    onClick={() => onSelectTheme(t.id)}
+                    className={`w-6 h-6 rounded-full cursor-pointer transition-transform shrink-0 ${
+                      active ? 'scale-110 ring-2 ring-[#3b82f6] ring-offset-1 ring-offset-transparent' : 'hover:scale-105'
+                    }`}
+                    style={{
+                      background: `linear-gradient(135deg, ${t.topHex} 0%, ${t.midHex} 55%, ${t.bottomHex} 100%)`,
+                      border:
+                        t.uiMode === 'light'
+                          ? '1px solid rgba(15, 23, 42, 0.28)'
+                          : '1px solid rgba(255, 255, 255, 0.34)',
+                    }}
+                  />
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Row 2: Compact skin swatch bar */}
+          <div
+            className="flex flex-wrap items-center justify-center gap-1"
+            role="group"
+            aria-label="Скин головоломки"
+          >
+            {CUBE_SKINS.map((sk) => {
+              const active = sk.id === skinId;
+              return (
+                <button
+                  key={sk.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => onSelectSkin(sk.id)}
+                  className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    active
+                      ? isLight
+                        ? 'bg-[#eff6ff] border-[#2563eb] text-[#1e3a8a]'
+                        : 'bg-[#172844] border-[#3b82f6] text-[#f8fafc]'
+                      : isLight
+                        ? 'bg-[#f1f5f9] border-transparent text-[#334155] hover:bg-[#e2e8f0]'
+                        : 'bg-[#1c2432] border-transparent text-[#cbd5e1] hover:bg-[#263144]'
+                  }`}
+                >
+                  <span className="inline-flex h-2.5 w-5 rounded-sm overflow-hidden shrink-0" aria-hidden="true">
+                    {sk.swatchColors.map((col, idx) => (
+                      <span key={idx} className="flex-1 h-full" style={{ backgroundColor: col }} />
+                    ))}
+                  </span>
+                  <span>{sk.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div
+          className={`text-center text-[11px] sm:text-xs font-medium tracking-wide ${
+            isLight ? 'text-[#4b5565]' : 'text-[#98a6bb]'
+          }`}
+        >
+          Тяните грань для поворота · Колёсико или +/− масштаб · Enter начать
+        </div>
+      </div>
+    </div>
+  );
+};

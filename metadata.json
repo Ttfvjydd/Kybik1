@@ -1,0 +1,6 @@
+{
+  "name": "Куб 3D",
+  "description": "Интерактивная 3D-игра с кубиком Рубика (2×2, 3×3, 4×4): плавное вращение граней, перемешивание, таймер, отмена ходов и подсказки.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
