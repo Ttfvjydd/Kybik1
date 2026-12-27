@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: build-apk-${{ github.ref }}
@@ -24,6 +24,19 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Check KEYSTORE_PASSWORD secret
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_PASSWORD" ]; then
+            echo "::error::Secret KEYSTORE_PASSWORD is not set. Add it in Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          if [ ${#KEYSTORE_PASSWORD} -lt 6 ]; then
+            echo "::error::KEYSTORE_PASSWORD must be at least 6 characters long."
+            exit 1
+          fi
+
       - name: Set up Node.js 22
         uses: actions/setup-node@v4
         with:
@@ -34,6 +47,42 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '21'
+
+      - name: Prepare permanent signing keystore
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          mkdir -p signing
+          ENC_PATH="signing/kub3d-release.keystore.enc"
+          KS_PATH="/tmp/kub3d-release.keystore"
+
+          if [ -f "$ENC_PATH" ]; then
+            echo "Decrypting existing permanent keystore..."
+            openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 \
+              -in "$ENC_PATH" -out "$KS_PATH" -pass env:KEYSTORE_PASSWORD
+          else
+            echo "Generating new permanent keystore (first run)..."
+            keytool -genkeypair -noprompt \
+              -keystore "$KS_PATH" \
+              -storetype PKCS12 \
+              -alias kub3d \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$KEYSTORE_PASSWORD" \
+              -keypass "$KEYSTORE_PASSWORD" \
+              -dname "CN=Kub 3D, O=Kub3D, C=RU"
+
+            openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt \
+              -in "$KS_PATH" -out "$ENC_PATH" -pass env:KEYSTORE_PASSWORD
+
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add "$ENC_PATH"
+            git commit -m "Add encrypted Android release keystore [skip ci]"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+            echo "Encrypted keystore saved permanently to $ENC_PATH"
+          fi
+
+          echo "KEYSTORE_PATH=$KS_PATH" >> "$GITHUB_ENV"
 
       - name: Set up Android SDK 35 components
         run: |
@@ -84,16 +133,13 @@ jobs:
               local dir="$RES/mipmap-${density}"
               mkdir -p "$dir"
 
-              # Square launcher icon
               convert android-assets/icon.png -resize "${legacy_size}x${legacy_size}" -depth 8 "$dir/ic_launcher.png"
 
-              # Circular launcher icon
               convert android-assets/icon.png -resize "${legacy_size}x${legacy_size}" \
                 \( +clone -alpha extract -threshold 100% -fill black -draw "color 0,0 reset" \
                    -fill white -draw "circle $((legacy_size/2)),$((legacy_size/2)) $((legacy_size/2)),0" \) \
                 -alpha off -compose CopyOpacity -composite -depth 8 "$dir/ic_launcher_round.png"
 
-              # Adaptive icon foreground (safe-zone padded on matching navy background)
               convert -size "${fg_size}x${fg_size}" xc:"#091A2C" \
                 \( android-assets/icon.png -resize "${inner_size}x${inner_size}" \) \
                 -gravity center -composite -depth 8 "$dir/ic_launcher_foreground.png"
@@ -104,10 +150,8 @@ jobs:
             generate_icons xhdpi 96 216
             generate_icons xxhdpi 144 324
             generate_icons xxxhdpi 192 432
-
-            echo "Launcher icons generated."
           else
-            echo "Warning: android-assets/icon.png not found, keeping default Capacitor icons."
+            echo "Warning: android-assets/icon.png not found, keeping default icons."
           fi
 
       - name: Enable hardware acceleration for WebGL
@@ -116,24 +160,69 @@ jobs:
           if ! grep -q 'android:hardwareAccelerated=' "$MANIFEST"; then
             sed -i 's/<application/<application android:hardwareAccelerated="true"/' "$MANIFEST"
           fi
-          grep -n 'application' "$MANIFEST" | head -n 5
 
-      - name: Build Debug APK with Gradle
+      - name: Configure release signing and auto-versioning
+        env:
+          APP_VERSION_CODE: ${{ github.run_number }}
+        run: |
+          python3 - <<'PY'
+          import os, re
+          path = "android/app/build.gradle"
+          with open(path, "r", encoding="utf-8") as f:
+              text = f.read()
+
+          run_num = int(os.environ["APP_VERSION_CODE"])
+          version_code = 100 + run_num
+          version_name = f"1.0.{run_num}"
+
+          text, n_vc = re.subn(r'versionCode\s+\d+', f'versionCode {version_code}', text, count=1)
+          text, n_vn = re.subn(r'versionName\s+"[^"]*"', f'versionName "{version_name}"', text, count=1)
+          assert n_vc == 1 and n_vn == 1, f"Failed to patch version fields ({n_vc}, {n_vn})"
+
+          signing_block = '''    signingConfigs {
+                  release {
+                      storeFile file(System.getenv("KEYSTORE_PATH"))
+                      storePassword System.getenv("KEYSTORE_PASSWORD")
+                      keyAlias "kub3d"
+                      keyPassword System.getenv("KEYSTORE_PASSWORD")
+                  }
+              }
+              buildTypes {
+                  release {
+                      signingConfig signingConfigs.release'''
+
+          text, n_bt = re.subn(r'    buildTypes\s*\{\s*release\s*\{', signing_block, text, count=1)
+          assert n_bt == 1, f"Failed to patch buildTypes.release ({n_bt})"
+
+          with open(path, "w", encoding="utf-8") as f:
+              f.write(text)
+
+          print(f"Patched {path}: versionCode={version_code}, versionName={version_name}")
+          PY
+
+      - name: Build Signed Release APK with Gradle
         working-directory: android
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleRelease --no-daemon
 
       - name: Rename and verify APK
         run: |
-          ls -lh android/app/build/outputs/apk/debug/
-          cp android/app/build/outputs/apk/debug/app-debug.apk kub-3d-debug.apk
-          ls -lh kub-3d-debug.apk
+          OUT="kub-3d-v1.0.${{ github.run_number }}.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk "$OUT"
+          ls -lh "$OUT"
+          echo "APK_FILE=$OUT" >> "$GITHUB_ENV"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: kub-3d-apk
-          path: kub-3d-debug.apk
+          path: ${{ env.APK_FILE }}
           retention-days: 30
           if-no-files-found: error
+
+      - name: Clean up decrypted keystore
+        if: always()
+        run: rm -f /tmp/kub3d-release.keystore
