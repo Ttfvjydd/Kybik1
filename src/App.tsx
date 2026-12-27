@@ -30,7 +30,15 @@ import {
   parsePyraminxNotation,
   pushPyraminxWithCancellation,
 } from './game/pyraminxLogic';
-import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
+import {
+  GoogleAuthProvider,
+  onAuthStateChanged,
+  signInWithCredential,
+  signInWithPopup,
+  signOut,
+  User,
+} from 'firebase/auth';
+import { FirebaseAuthentication } from '@capacitor-firebase/authentication';
 import { auth, googleProvider, isNativeCapacitorApp, testConnection } from './firebase';
 import {
   clearSolveRecords,
@@ -619,27 +627,39 @@ export default function App() {
 
   const handleSignIn = useCallback(async () => {
     setAuthError(null);
-    if (isNativeCapacitorApp()) {
-      setRecordsOpen(true);
-      recordsOpenRef.current = true;
-      setAuthError(
-        'В APK для входа через Google нужна нативная настройка (google-services.json и SHA-1 в Firebase Console).',
-      );
-      return;
-    }
-
     setAuthLoading(true);
     try {
-      await signInWithPopup(auth, googleProvider);
+      if (isNativeCapacitorApp()) {
+        const result = await FirebaseAuthentication.signInWithGoogle({
+          skipNativeAuth: true,
+        });
+        const idToken = result.credential?.idToken;
+        if (!idToken) {
+          throw new Error('missing-id-token');
+        }
+        const credential = GoogleAuthProvider.credential(idToken);
+        await signInWithCredential(auth, credential);
+      } else {
+        await signInWithPopup(auth, googleProvider);
+      }
     } catch (error) {
-      const code = (error as { code?: string })?.code ?? '';
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      const code = String((error as { code?: string })?.code ?? '');
+      const message = String((error as { message?: string })?.message ?? '');
+      const lower = `${code} ${message}`.toLowerCase();
+      if (
+        code === 'auth/popup-closed-by-user' ||
+        code === 'auth/cancelled-popup-request' ||
+        lower.includes('cancel') ||
+        lower.includes('12501')
+      ) {
         return;
       }
       setRecordsOpen(true);
       recordsOpenRef.current = true;
       if (code === 'auth/popup-blocked') {
         setAuthError('Браузер заблокировал окно входа. Разрешите всплывающие окна и попробуйте снова.');
+      } else if (message === 'missing-id-token') {
+        setAuthError('Google не вернул токен входа. Проверьте SHA-1 и google-services.json в Firebase.');
       } else {
         setAuthError('Не удалось войти через Google. Проверьте интернет и попробуйте ещё раз.');
       }
@@ -651,6 +671,9 @@ export default function App() {
   const handleSignOut = useCallback(async () => {
     setAuthError(null);
     try {
+      if (isNativeCapacitorApp()) {
+        await FirebaseAuthentication.signOut().catch(() => {});
+      }
       await signOut(auth);
     } catch {
       setAuthError('Не удалось выйти из аккаунта.');

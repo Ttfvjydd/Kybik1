@@ -1,12 +1,10 @@
 {
-  "projectId": "ethereal-synthesis-ptpdm",
-  "appId": "1:780098787439:web:76ef2a349399e12a04959a",
-  "apiKey": "AIzaSyCQNHJd-tRmOpz1oFXeL8DmzIgQHCYW3as",
-  "authDomain": "ethereal-synthesis-ptpdm.firebaseapp.com",
-  "firestoreDatabaseId": "ai-studio-3d-8cacf295-8050-43cf-b944-e1ea9bc6c57f",
-  "storageBucket": "ethereal-synthesis-ptpdm.firebasestorage.app",
-  "messagingSenderId": "780098787439",
-  "measurementId": "",
-  "oAuthClientId": "780098787439-s0rd2p7pslmv9s1uets1vq0unb4nd207.apps.googleusercontent.com",
-  "recaptchaSiteKey": ""
+  "projectId": "kyybik-27952",
+  "appId": "1:684018340583:web:c1f083fe812267a8148842",
+  "apiKey": "AIzaSyDIyjl_ZMnyXFWVsU3G_UgLQimoJI_GShw",
+  "authDomain": "kyybik-27952.firebaseapp.com",
+  "firestoreDatabaseId": "(default)",
+  "storageBucket": "kyybik-27952.firebasestorage.app",
+  "messagingSenderId": "684018340583",
+  "measurementId": "G-6MBHYJD2H8"
 }

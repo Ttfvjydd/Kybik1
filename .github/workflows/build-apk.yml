@@ -105,10 +105,42 @@ jobs:
         run: npm run build
 
       - name: Add and sync Capacitor Android project
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
           if [ ! -d "android" ]; then
             npx cap add android
           fi
+
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            printf '%s\n' "$GOOGLE_SERVICES_JSON" > android/app/google-services.json
+            echo "Wrote android/app/google-services.json from GOOGLE_SERVICES_JSON secret."
+          elif [ -f "android-assets/google-services.json" ]; then
+            cp android-assets/google-services.json android/app/google-services.json
+            echo "Copied android-assets/google-services.json to android/app/google-services.json."
+          else
+            echo "::error::google-services.json not found. Add secret GOOGLE_SERVICES_JSON or commit android-assets/google-services.json."
+            exit 1
+          fi
+
+          python3 - <<'PY'
+          import re
+          path = "android/variables.gradle"
+          with open(path, "r", encoding="utf-8") as f:
+              text = f.read()
+          if "rgcfaIncludeGoogle" not in text:
+              text, n = re.subn(
+                  r'(ext\s*\{)',
+                  r'\1\n    rgcfaIncludeGoogle = true',
+                  text,
+                  count=1,
+              )
+              assert n == 1, "Failed to add rgcfaIncludeGoogle to android/variables.gradle"
+              with open(path, "w", encoding="utf-8") as f:
+                  f.write(text)
+              print("Enabled rgcfaIncludeGoogle = true in android/variables.gradle")
+          PY
+
           npx cap sync android
 
       - name: Generate Android launcher icons
