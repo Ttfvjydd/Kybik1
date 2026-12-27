@@ -1,4 +1,5 @@
 import React from 'react';
+import { Trophy } from 'lucide-react';
 import { BestRecord, CubeSize, PUZZLE_SHAPES, PuzzleShape } from '../game/types';
 import { formatTime } from '../game/cubeLogic';
 import { SCENE_THEMES, ThemeId, getThemeById } from '../game/themes';
@@ -12,6 +13,7 @@ interface TitleScreenProps {
   best: BestRecord | null;
   label: string;
   onStart: () => void;
+  onOpenRecords: () => void;
   onSelectShape: (shape: PuzzleShape) => void;
   onSelectSize: (size: CubeSize) => void;
   onSelectTheme: (themeId: ThemeId) => void;
@@ -28,6 +30,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   best,
   label,
   onStart,
+  onOpenRecords,
   onSelectShape,
   onSelectSize,
   onSelectTheme,
@@ -35,17 +38,17 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
 }) => {
   const isLight = getThemeById(themeId).uiMode === 'light';
   const panelStyle: React.CSSProperties = {
-    backgroundColor: isLight ? 'rgba(255, 255, 255, 0.92)' : 'rgba(18, 24, 34, 0.90)',
+    backgroundColor: isLight ? 'rgba(255, 255, 255, 0.94)' : 'rgba(18, 24, 34, 0.92)',
     border: isLight
       ? '1px solid rgba(15, 23, 42, 0.14)'
-      : '1px solid rgba(148, 163, 184, 0.22)',
+      : '1px solid rgba(148, 163, 184, 0.24)',
   };
   const wellCls = isLight ? 'bg-[#edf2f7]' : 'bg-[#0e141f]';
   const dividerCls = isLight ? 'bg-[#cbd5e1]' : 'bg-[#2f3b4e]';
 
   return (
-    <div className="fixed inset-0 z-20 pointer-events-none flex flex-col justify-between p-4 sm:p-8">
-      {/* Top-left emblem, title, primary Start CTA */}
+    <div className="fixed inset-0 z-20 pointer-events-none flex flex-col justify-between hud-safe-top hud-safe-bottom hud-safe-x">
+      {/* Top-left emblem, title, primary Start CTA + Records */}
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="max-w-sm pointer-events-auto">
           <div className="flex items-center gap-3 mb-2">
@@ -86,14 +89,28 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             Куб, кубоид 3×3×2 и пирамидка — вращайте грани и ставьте рекорды.
           </p>
 
-          <div className="flex flex-wrap items-center gap-4">
+          <div className="flex flex-wrap items-center gap-3">
             <button
               type="button"
               data-start="true"
               onClick={onStart}
-              className="px-7 sm:px-8 py-3 rounded-xl bg-[#2563eb] hover:bg-[#1d4ed8] active:scale-[0.99] text-white text-sm sm:text-[15px] font-semibold shadow-lg transition-all cursor-pointer whitespace-nowrap shrink-0"
+              className="h-12 px-8 rounded-xl bg-[#2563eb] hover:bg-[#1d4ed8] active:scale-[0.98] text-white text-base font-semibold shadow-lg transition-all cursor-pointer whitespace-nowrap shrink-0"
             >
               Начать
+            </button>
+
+            <button
+              type="button"
+              data-testid="open-records-title"
+              onClick={onOpenRecords}
+              className={`h-12 px-5 rounded-xl border flex items-center gap-2 text-sm sm:text-base font-semibold shadow-md active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                isLight
+                  ? 'bg-white/95 border-[#b8c2d0] text-[#1f2633] hover:bg-[#f1f5f9]'
+                  : 'bg-[#1c2432]/95 border-[#3d4a60] text-[#f1f5f9] hover:bg-[#263144]'
+              }`}
+            >
+              <Trophy className="w-5 h-5 text-[#f0b808] shrink-0" />
+              <span>Рекорды</span>
             </button>
 
             {best && (
@@ -121,13 +138,13 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
       {/* Cohesive bottom studio selector dock */}
       <div className="flex flex-col items-center gap-2">
         <div
-          className="pointer-events-auto rounded-2xl p-2 flex flex-col gap-2 max-w-[94vw] shadow-[0_14px_38px_-12px_rgba(0,0,0,0.4)]"
+          className="pointer-events-auto rounded-2xl p-2.5 flex flex-col gap-2.5 w-full sm:w-auto max-w-[96vw] shadow-[0_14px_38px_-12px_rgba(0,0,0,0.44)]"
           style={panelStyle}
         >
           {/* Row 1: Shape, Size (when cube), Studio backgrounds */}
           <div className="flex flex-wrap items-center justify-center gap-2">
             <div
-              className={`inline-flex items-center gap-0.5 p-0.5 rounded-xl ${wellCls}`}
+              className={`inline-flex items-center gap-1 p-1 rounded-xl ${wellCls}`}
               role="group"
               aria-label="Фигура головоломки"
             >
@@ -137,7 +154,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                   type="button"
                   aria-pressed={shape === item.id}
                   onClick={() => onSelectShape(item.id)}
-                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`h-10 px-3.5 text-xs sm:text-sm font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     shape === item.id
                       ? isLight
                         ? 'bg-white text-[#0f172a] shadow-xs'
@@ -154,7 +171,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
 
             {shape === 'cube' && (
               <div
-                className={`inline-flex items-center gap-0.5 p-0.5 rounded-xl ${wellCls}`}
+                className={`inline-flex items-center gap-1 p-1 rounded-xl ${wellCls}`}
                 role="group"
                 aria-label="Размер кубика"
               >
@@ -163,7 +180,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                     key={s}
                     type="button"
                     onClick={() => onSelectSize(s)}
-                    className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    className={`h-10 px-3 text-xs sm:text-sm font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       size === s
                         ? isLight
                           ? 'bg-white text-[#0f172a] shadow-xs'
@@ -179,9 +196,9 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               </div>
             )}
 
-            <div className={`w-px h-5 hidden sm:block ${dividerCls}`} aria-hidden="true" />
+            <div className={`w-px h-6 hidden sm:block ${dividerCls}`} aria-hidden="true" />
 
-            <div className="inline-flex items-center gap-1.5" role="group" aria-label="Выбор фона">
+            <div className="inline-flex items-center gap-2" role="group" aria-label="Выбор фона">
               {SCENE_THEMES.map((t) => {
                 const active = t.id === themeId;
                 return (
@@ -192,7 +209,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                     title={t.label}
                     aria-pressed={active}
                     onClick={() => onSelectTheme(t.id)}
-                    className={`w-6 h-6 rounded-full cursor-pointer transition-transform shrink-0 ${
+                    className={`w-8 h-8 sm:w-7 sm:h-7 rounded-full cursor-pointer transition-transform shrink-0 ${
                       active ? 'scale-110 ring-2 ring-[#3b82f6] ring-offset-1 ring-offset-transparent' : 'hover:scale-105'
                     }`}
                     style={{
@@ -210,7 +227,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
 
           {/* Row 2: Compact skin swatch bar */}
           <div
-            className="flex flex-wrap items-center justify-center gap-1"
+            className="flex flex-wrap items-center justify-center gap-1.5"
             role="group"
             aria-label="Скин головоломки"
           >
@@ -222,7 +239,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                   type="button"
                   aria-pressed={active}
                   onClick={() => onSelectSkin(sk.id)}
-                  className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`flex items-center gap-2 h-10 px-3 rounded-xl text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     active
                       ? isLight
                         ? 'bg-[#eff6ff] border-[#2563eb] text-[#1e3a8a]'
@@ -245,7 +262,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         </div>
 
         <div
-          className={`text-center text-[11px] sm:text-xs font-medium tracking-wide ${
+          className={`hidden sm:block text-center text-xs font-medium tracking-wide ${
             isLight ? 'text-[#4b5565]' : 'text-[#98a6bb]'
           }`}
         >

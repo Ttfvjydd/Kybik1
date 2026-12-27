@@ -7,6 +7,7 @@ interface StatusModalProps {
   mode: 'paused' | 'victory';
   snapshot?: GameSnapshot | null;
   onResume?: () => void;
+  onOpenRecords?: () => void;
   onPlayAgain: () => void;
   onReturnTitle: () => void;
 }
@@ -15,13 +16,14 @@ export const StatusModal: React.FC<StatusModalProps> = ({
   mode,
   snapshot,
   onResume,
+  onOpenRecords,
   onPlayAgain,
   onReturnTitle,
 }) => {
   return (
     <div
-      className="fixed inset-0 z-30 flex items-center justify-center p-4"
-      style={{ backgroundColor: 'rgba(11, 14, 20, 0.56)' }}
+      className="fixed inset-0 z-30 flex items-center justify-center px-4 hud-safe-top hud-safe-bottom"
+      style={{ backgroundColor: 'rgba(11, 14, 20, 0.58)' }}
       role="dialog"
       aria-modal="true"
       aria-label={mode === 'victory' ? 'Куб собран' : 'Пауза'}
@@ -43,25 +45,36 @@ export const StatusModal: React.FC<StatusModalProps> = ({
               <button
                 type="button"
                 onClick={onResume}
-                className="w-full flex items-center justify-center gap-2 py-3 rounded-lg bg-[#2563eb] hover:bg-[#1d4ed8] text-white text-sm font-semibold transition-colors cursor-pointer"
+                className="w-full h-12 flex items-center justify-center gap-2 rounded-xl bg-[#2563eb] hover:bg-[#1d4ed8] text-white text-sm sm:text-base font-semibold transition-colors cursor-pointer"
               >
-                <Play className="w-4 h-4" />
+                <Play className="w-5 h-5" />
                 <span>Продолжить</span>
               </button>
+
+              {onOpenRecords && (
+                <button
+                  type="button"
+                  onClick={onOpenRecords}
+                  className="w-full h-12 flex items-center justify-center gap-2 rounded-xl bg-[#283142] hover:bg-[#354156] text-[#f1f5f9] text-sm sm:text-base font-semibold transition-colors cursor-pointer"
+                >
+                  <Trophy className="w-5 h-5 text-[#f0b808]" />
+                  <span>Таблица рекордов</span>
+                </button>
+              )}
 
               <button
                 type="button"
                 onClick={onPlayAgain}
-                className="w-full flex items-center justify-center gap-2 py-2.5 rounded-lg bg-[#283142] hover:bg-[#354156] text-[#f1f5f9] text-sm font-semibold transition-colors cursor-pointer"
+                className="w-full h-12 flex items-center justify-center gap-2 rounded-xl bg-[#283142] hover:bg-[#354156] text-[#f1f5f9] text-sm sm:text-base font-semibold transition-colors cursor-pointer"
               >
-                <RotateCcw className="w-4 h-4" />
+                <RotateCcw className="w-5 h-5" />
                 <span>Перемешать заново</span>
               </button>
 
               <button
                 type="button"
                 onClick={onReturnTitle}
-                className="w-full flex items-center justify-center gap-2 py-2.5 rounded-lg text-[#94a3b8] hover:text-white hover:bg-[#242c3b] text-sm font-medium transition-colors cursor-pointer"
+                className="w-full h-11 flex items-center justify-center gap-2 rounded-xl text-[#94a3b8] hover:text-white hover:bg-[#242c3b] text-sm font-medium transition-colors cursor-pointer"
               >
                 <Home className="w-4 h-4" />
                 <span>В меню</span>
@@ -120,16 +133,27 @@ export const StatusModal: React.FC<StatusModalProps> = ({
                 type="button"
                 data-start="true"
                 onClick={onPlayAgain}
-                className="w-full flex items-center justify-center gap-2 py-3 rounded-lg bg-[#2563eb] hover:bg-[#1d4ed8] text-white text-sm font-semibold transition-colors cursor-pointer"
+                className="w-full h-12 flex items-center justify-center gap-2 rounded-xl bg-[#2563eb] hover:bg-[#1d4ed8] text-white text-sm sm:text-base font-semibold transition-colors cursor-pointer"
               >
-                <RotateCcw className="w-4 h-4" />
+                <RotateCcw className="w-5 h-5" />
                 <span>Играть снова</span>
               </button>
+
+              {onOpenRecords && (
+                <button
+                  type="button"
+                  onClick={onOpenRecords}
+                  className="w-full h-12 flex items-center justify-center gap-2 rounded-xl bg-[#283142] hover:bg-[#354156] text-[#f1f5f9] text-sm sm:text-base font-semibold transition-colors cursor-pointer"
+                >
+                  <Trophy className="w-5 h-5 text-[#f0b808]" />
+                  <span>Таблица рекордов</span>
+                </button>
+              )}
 
               <button
                 type="button"
                 onClick={onReturnTitle}
-                className="w-full flex items-center justify-center gap-2 py-2.5 rounded-lg bg-[#283142] hover:bg-[#354156] text-[#e2e8f0] text-sm font-medium transition-colors cursor-pointer"
+                className="w-full h-11 flex items-center justify-center gap-2 rounded-xl text-[#94a3b8] hover:text-white hover:bg-[#242c3b] text-sm font-medium transition-colors cursor-pointer"
               >
                 <Home className="w-4 h-4" />
                 <span>В меню</span>

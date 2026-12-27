@@ -112,7 +112,6 @@ export const ControlDock: React.FC<ControlDockProps> = ({
 
   const ActiveShapeIcon = SHAPE_META[shape].icon;
 
-  // Cohesive high-contrast opaque-translucent surfaces (zero backdrop-blur over WebGL)
   const surfaceBg = isLight ? 'rgba(255, 255, 255, 0.96)' : 'rgba(20, 26, 36, 0.96)';
   const subtleBg = isLight ? 'bg-[#f1f5f9]' : 'bg-[#121822]';
   const borderCol = isLight ? 'border-[#cbd5e1]' : 'border-[#334054]';
@@ -134,7 +133,10 @@ export const ControlDock: React.FC<ControlDockProps> = ({
 
   if (collapsed) {
     return (
-      <div ref={rootRef} className="fixed bottom-3 sm:bottom-4 inset-x-0 z-20 flex justify-center pointer-events-none px-3">
+      <div
+        ref={rootRef}
+        className="fixed bottom-0 inset-x-0 z-20 flex justify-center pointer-events-none hud-safe-bottom hud-safe-x"
+      >
         <button
           type="button"
           aria-label="Показать панель управления"
@@ -142,13 +144,13 @@ export const ControlDock: React.FC<ControlDockProps> = ({
             e.currentTarget.blur();
             setCollapsed(false);
           }}
-          className={`pointer-events-auto h-9 px-3.5 rounded-xl border ${borderCol} ${textPrimary} shadow-[0_10px_28px_-8px_rgba(0,0,0,0.38)] flex items-center gap-2 text-xs font-semibold cursor-pointer transition-colors`}
+          className={`pointer-events-auto h-12 px-5 rounded-2xl border ${borderCol} ${textPrimary} shadow-[0_10px_28px_-8px_rgba(0,0,0,0.42)] flex items-center gap-2.5 text-sm font-semibold cursor-pointer active:scale-95 transition-all`}
           style={{ backgroundColor: surfaceBg }}
         >
-          <ActiveShapeIcon className="w-3.5 h-3.5 text-[#3b82f6]" />
+          <ActiveShapeIcon className="w-4 h-4 text-[#3b82f6]" />
           <span>{label}</span>
-          <span className="w-px h-3.5 opacity-40 bg-current" aria-hidden="true" />
-          <ChevronUp className="w-3.5 h-3.5" />
+          <span className="w-px h-4 opacity-40 bg-current" aria-hidden="true" />
+          <ChevronUp className="w-4 h-4" />
           <span>Панель</span>
         </button>
       </div>
@@ -158,20 +160,20 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   return (
     <div
       ref={rootRef}
-      className="fixed bottom-3 sm:bottom-4 inset-x-0 mx-auto z-20 flex flex-col items-center gap-2 pointer-events-none px-3"
-      style={{ maxWidth: 'min(920px, 100vw)' }}
+      className="fixed bottom-0 inset-x-0 mx-auto z-20 flex flex-col items-center gap-2.5 pointer-events-none hud-safe-bottom hud-safe-x"
+      style={{ maxWidth: 'min(960px, 100vw)' }}
     >
-      {/* Detached Floating Settings Popover — never resizes or shifts the command dock */}
+      {/* Detached Floating Settings Popover */}
       {openTab && (
         <div
           role="dialog"
           aria-label="Настройки режима и вида"
-          className={`pointer-events-auto w-full max-w-[540px] rounded-2xl border ${borderCol} shadow-[0_20px_50px_-14px_rgba(0,0,0,0.48)] overflow-hidden`}
+          className={`pointer-events-auto w-full max-w-[540px] rounded-2xl border ${borderCol} shadow-[0_20px_50px_-14px_rgba(0,0,0,0.5)] overflow-hidden`}
           style={{ backgroundColor: surfaceBg }}
         >
           {/* Tab header */}
-          <div className={`flex items-center justify-between gap-1.5 sm:gap-2 px-2 sm:px-2.5 pt-2 sm:pt-2.5 pb-2 border-b ${borderCol}`}>
-            <div className={`inline-flex items-center gap-0.5 p-0.5 rounded-xl min-w-0 ${subtleBg}`}>
+          <div className={`flex items-center justify-between gap-2 px-2.5 pt-2.5 pb-2 border-b ${borderCol}`}>
+            <div className={`inline-flex items-center gap-1 p-1 rounded-xl min-w-0 overflow-x-auto ${subtleBg}`}>
               {POPOVER_TABS.map((t) => {
                 const Icon = t.icon;
                 const active = openTab === t.id;
@@ -184,7 +186,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                       e.currentTarget.blur();
                       setOpenTab(t.id);
                     }}
-                    className={`flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    className={`flex items-center gap-1.5 h-10 px-2.5 sm:px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                       active
                         ? isLight
                           ? 'bg-white text-[#0f172a] shadow-xs'
@@ -194,7 +196,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                           : 'text-[#94a3b8] hover:text-[#f1f5f9]'
                     }`}
                   >
-                    <Icon className="w-3.5 h-3.5 shrink-0" />
+                    <Icon className="w-4 h-4 shrink-0" />
                     <span>{t.label}</span>
                   </button>
                 );
@@ -208,16 +210,16 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                 e.currentTarget.blur();
                 setOpenTab(null);
               }}
-              className={`w-7 h-7 rounded-lg flex items-center justify-center cursor-pointer transition-colors shrink-0 ${
-                isLight ? 'text-[#475569] hover:text-[#0f172a]' : 'text-[#94a3b8] hover:text-[#f1f5f9]'
+              className={`w-10 h-10 rounded-xl flex items-center justify-center cursor-pointer transition-colors shrink-0 ${
+                isLight ? 'bg-[#f1f5f9] text-[#475569] hover:text-[#0f172a]' : 'bg-[#232d3d] text-[#cbd5e1] hover:text-white'
               }`}
             >
-              <X className="w-4 h-4" />
+              <X className="w-5 h-5" />
             </button>
           </div>
 
           {/* Popover body */}
-          <div className="p-3">
+          <div className="p-3 sm:p-3.5 max-h-[42vh] overflow-y-auto">
             {openTab === 'shape' && (
               <div className="flex flex-col gap-3" role="group" aria-label="Фигура головоломки">
                 <div className="grid grid-cols-3 gap-2">
@@ -234,17 +236,17 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                           e.currentTarget.blur();
                           onSelectShape(item.id);
                         }}
-                        className={`relative flex flex-col items-start gap-1.5 p-2.5 rounded-xl border text-left transition-colors cursor-pointer disabled:opacity-45 ${
+                        className={`relative flex flex-col items-start gap-1.5 p-3 rounded-xl border text-left transition-colors cursor-pointer disabled:opacity-45 ${
                           active ? cardActive : cardIdle
                         }`}
                       >
                         <div className="w-full flex items-center justify-between">
-                          <Icon className={`w-4 h-4 ${active ? 'text-[#3b82f6]' : textMuted}`} />
-                          {active && <Check className="w-3.5 h-3.5 text-[#3b82f6]" />}
+                          <Icon className={`w-5 h-5 ${active ? 'text-[#3b82f6]' : textMuted}`} />
+                          {active && <Check className="w-4 h-4 text-[#3b82f6]" />}
                         </div>
                         <div>
-                          <div className="text-xs font-bold leading-tight">{item.shortLabel}</div>
-                          <div className={`text-[10px] leading-tight mt-0.5 ${textMuted}`}>
+                          <div className="text-xs sm:text-sm font-bold leading-tight">{item.shortLabel}</div>
+                          <div className={`text-[10px] sm:text-[11px] leading-tight mt-0.5 ${textMuted}`}>
                             {SHAPE_META[item.id].hint}
                           </div>
                         </div>
@@ -255,11 +257,11 @@ export const ControlDock: React.FC<ControlDockProps> = ({
 
                 {shape === 'cube' && (
                   <div className="flex items-center justify-between gap-3 pt-1">
-                    <span className={`text-[11px] font-semibold uppercase tracking-wider ${textMuted}`}>
+                    <span className={`text-xs font-semibold uppercase tracking-wider ${textMuted}`}>
                       Размер куба
                     </span>
                     <div
-                      className={`inline-flex items-center gap-0.5 p-0.5 rounded-xl ${subtleBg}`}
+                      className={`inline-flex items-center gap-1 p-1 rounded-xl ${subtleBg}`}
                       role="group"
                       aria-label="Размер кубика"
                     >
@@ -275,7 +277,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                               e.currentTarget.blur();
                               onSelectSize(s);
                             }}
-                            className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer disabled:opacity-45 ${
+                            className={`h-10 px-4 rounded-lg text-sm font-bold transition-colors cursor-pointer disabled:opacity-45 ${
                               active
                                 ? isLight
                                   ? 'bg-white text-[#0f172a] shadow-xs'
@@ -312,18 +314,18 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                         e.currentTarget.blur();
                         onSelectSkin(sk.id);
                       }}
-                      className={`w-[calc(50%-4px)] sm:w-[calc(25%-6px)] flex flex-col gap-1.5 p-2 rounded-xl border text-left transition-colors cursor-pointer ${
+                      className={`w-[calc(50%-4px)] sm:w-[calc(25%-6px)] flex flex-col gap-2 p-2.5 rounded-xl border text-left transition-colors cursor-pointer ${
                         active ? cardActive : cardIdle
                       }`}
                     >
-                      <div className="flex h-3 w-full rounded-md overflow-hidden" aria-hidden="true">
+                      <div className="flex h-3.5 w-full rounded-md overflow-hidden" aria-hidden="true">
                         {sk.swatchColors.map((col, i) => (
                           <span key={i} className="flex-1 h-full" style={{ backgroundColor: col }} />
                         ))}
                       </div>
                       <div className="flex items-center justify-between gap-1">
-                        <span className="text-[11px] font-semibold truncate">{sk.label}</span>
-                        {active && <Check className="w-3 h-3 text-[#3b82f6] shrink-0" />}
+                        <span className="text-xs font-semibold truncate">{sk.label}</span>
+                        {active && <Check className="w-3.5 h-3.5 text-[#3b82f6] shrink-0" />}
                       </div>
                     </button>
                   );
@@ -348,12 +350,12 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                         e.currentTarget.blur();
                         onSelectTheme(t.id);
                       }}
-                      className={`flex flex-col gap-1.5 p-1.5 rounded-xl border text-left transition-colors cursor-pointer ${
+                      className={`flex flex-col gap-1.5 p-2 rounded-xl border text-left transition-colors cursor-pointer ${
                         active ? cardActive : cardIdle
                       }`}
                     >
                       <div
-                        className="h-9 w-full rounded-lg relative"
+                        className="h-10 w-full rounded-lg relative"
                         style={{
                           background: `linear-gradient(180deg, ${t.topHex} 0%, ${t.midHex} 55%, ${t.bottomHex} 100%)`,
                           border: '1px solid rgba(128,128,128,0.22)',
@@ -373,8 +375,8 @@ export const ControlDock: React.FC<ControlDockProps> = ({
             )}
 
             {openTab === 'faces' && (
-              <div className="flex flex-col gap-2">
-                <div className="grid grid-cols-6 gap-1.5">
+              <div className="flex flex-col gap-2.5">
+                <div className="grid grid-cols-4 sm:grid-cols-6 gap-2">
                   {notations.map((n) => (
                     <button
                       key={n}
@@ -385,13 +387,13 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                         e.currentTarget.blur();
                         onNotationMove(n);
                       }}
-                      className={`h-10 rounded-lg border text-xs font-bold font-mono transition-colors cursor-pointer disabled:opacity-40 ${cardIdle}`}
+                      className={`h-12 rounded-xl border text-sm font-bold font-mono transition-colors cursor-pointer active:scale-95 disabled:opacity-40 ${cardIdle}`}
                     >
                       {n}
                     </button>
                   ))}
                 </div>
-                <div className={`text-[10px] text-center ${textMuted}`}>
+                <div className={`hidden sm:block text-[11px] text-center ${textMuted}`}>
                   Клавиатура: R, L, U, D, F, B (с Shift — обратный ход)
                 </div>
               </div>
@@ -400,200 +402,264 @@ export const ControlDock: React.FC<ControlDockProps> = ({
         </div>
       )}
 
-      {/* Sleek Single-Height Primary Command Dock */}
+      {/* Primary Command Dock: comfortable 2-row on mobile, sleek single-row on desktop */}
       <div
-        className={`pointer-events-auto w-fit max-w-full border ${borderCol} rounded-2xl shadow-[0_14px_38px_-12px_rgba(0,0,0,0.42)] px-1.5 sm:px-2 py-1.5 flex items-center gap-1 sm:gap-2`}
+        className={`pointer-events-auto w-full sm:w-fit max-w-full border ${borderCol} rounded-2xl shadow-[0_14px_38px_-12px_rgba(0,0,0,0.46)] p-2 flex flex-col sm:flex-row sm:items-center gap-2`}
         style={{ backgroundColor: surfaceBg }}
       >
-        {/* Core gameplay actions */}
-        <button
-          type="button"
-          disabled={busy}
-          onClick={(e) => {
-            e.currentTarget.blur();
-            onScramble();
-          }}
-          className="flex items-center gap-1.5 h-9 px-2.5 sm:px-3.5 rounded-xl bg-[#2563eb] hover:bg-[#1d4ed8] disabled:opacity-50 text-white text-xs sm:text-[13px] font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-        >
-          <Shuffle className="w-3.5 h-3.5 shrink-0" />
-          <span>Перемешать</span>
-        </button>
-
-        <button
-          type="button"
-          disabled={!canUndo || busy}
-          onClick={(e) => {
-            e.currentTarget.blur();
-            onUndo();
-          }}
-          className={`flex items-center justify-center w-8 sm:w-9 h-9 rounded-xl ${btnIdle} disabled:opacity-35 transition-colors cursor-pointer shrink-0`}
-          aria-label="Отмена"
-          title="Отменить ход (Z)"
-        >
-          <Undo2 className="w-4 h-4" />
-        </button>
-
-        <button
-          type="button"
-          disabled={!canHint || busy}
-          onClick={(e) => {
-            e.currentTarget.blur();
-            onHint();
-          }}
-          className={`flex items-center justify-center w-8 sm:w-9 h-9 rounded-xl ${btnIdle} disabled:opacity-35 transition-colors cursor-pointer shrink-0`}
-          aria-label="Подсказка"
-          title="Подсказка (H)"
-        >
-          <Lightbulb className="w-4 h-4" />
-        </button>
-
-        <button
-          type="button"
-          disabled={busy}
-          onClick={(e) => {
-            e.currentTarget.blur();
-            onReset();
-          }}
-          className={`flex items-center justify-center w-8 sm:w-9 h-9 rounded-xl ${btnIdle} disabled:opacity-35 transition-colors cursor-pointer shrink-0`}
-          aria-label="Сброс"
-          title="Сбросить"
-        >
-          <RotateCw className="w-3.5 h-3.5" />
-        </button>
-
-        <div className={`w-px h-5 ${dividerCol} shrink-0`} aria-hidden="true" />
-
-        {/* Mobile compact unified trigger (opens the 4-tab settings popover) */}
-        <button
-          type="button"
-          aria-label="Режим и вид"
-          aria-expanded={openTab !== null}
-          onClick={(e) => {
-            e.currentTarget.blur();
-            setOpenTab((prev) => (prev ? null : 'shape'));
-          }}
-          className={`flex sm:hidden items-center gap-1.5 h-9 px-2.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-            openTab !== null ? btnActive : btnIdle
-          }`}
-          title="Фигура, скин, фон и грани"
-        >
-          <ActiveShapeIcon className="w-3.5 h-3.5 shrink-0" />
-          <span className="inline-flex items-center -space-x-1 shrink-0" aria-hidden="true">
-            {activeSkin.swatchColors.map((col, idx) => (
-              <span
-                key={idx}
-                className="w-2 h-2 rounded-full ring-1 ring-black/25"
-                style={{ backgroundColor: col }}
-              />
-            ))}
-          </span>
-          <span
-            className="w-3 h-3 rounded-full ring-1 ring-white/30 shrink-0"
-            aria-hidden="true"
-            style={{
-              background: `linear-gradient(135deg, ${activeTheme.topHex} 0%, ${activeTheme.midHex} 60%, ${activeTheme.bottomHex} 100%)`,
+        {/* Row 1 (Mobile) / Left group (Desktop): Core gameplay actions */}
+        <div className="flex items-center gap-2 w-full sm:w-auto">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onScramble();
             }}
-          />
-          <ChevronUp
-            className={`w-3.5 h-3.5 shrink-0 transition-transform ${openTab !== null ? 'rotate-180' : ''}`}
-          />
-        </button>
+            className="flex-1 sm:flex-none flex items-center justify-center gap-2 h-12 sm:h-11 px-4 rounded-xl bg-[#2563eb] hover:bg-[#1d4ed8] active:scale-[0.98] disabled:opacity-50 text-white text-sm font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <Shuffle className="w-4 h-4 shrink-0" />
+            <span>Перемешать</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={!canUndo || busy}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onUndo();
+            }}
+            className={`flex items-center justify-center w-12 sm:w-11 h-12 sm:h-11 rounded-xl ${btnIdle} disabled:opacity-35 active:scale-95 transition-all cursor-pointer shrink-0`}
+            aria-label="Отмена"
+            title="Отменить ход (Z)"
+          >
+            <Undo2 className="w-5 h-5" />
+          </button>
+
+          <button
+            type="button"
+            disabled={!canHint || busy}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onHint();
+            }}
+            className={`flex items-center justify-center w-12 sm:w-11 h-12 sm:h-11 rounded-xl ${btnIdle} disabled:opacity-35 active:scale-95 transition-all cursor-pointer shrink-0`}
+            aria-label="Подсказка"
+            title="Подсказка (H)"
+          >
+            <Lightbulb className="w-5 h-5" />
+          </button>
+
+          <button
+            type="button"
+            disabled={busy}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onReset();
+            }}
+            className={`flex items-center justify-center w-12 sm:w-11 h-12 sm:h-11 rounded-xl ${btnIdle} disabled:opacity-35 active:scale-95 transition-all cursor-pointer shrink-0`}
+            aria-label="Сброс"
+            title="Сбросить"
+          >
+            <RotateCw className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className={`hidden sm:block w-px h-6 ${dividerCol} shrink-0`} aria-hidden="true" />
+
+        {/* Mobile Row 2: Direct spacious mode/style buttons + collapse */}
+        <div className="flex sm:hidden items-center gap-1.5 w-full">
+          <div className="grid grid-cols-[1fr_1.08fr_0.92fr_1.08fr] gap-1.5 flex-1 min-w-0">
+            <button
+              type="button"
+              aria-label="Фигура"
+              aria-expanded={openTab === 'shape'}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                toggleTab('shape');
+              }}
+              className={`flex items-center justify-center gap-1 h-11 px-1.5 rounded-xl text-[11px] min-[400px]:text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap min-w-0 ${
+                openTab === 'shape' ? btnActive : btnIdle
+              }`}
+            >
+              <ActiveShapeIcon className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{label}</span>
+            </button>
+
+            <button
+              type="button"
+              aria-label="Скин"
+              aria-expanded={openTab === 'skin'}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                toggleTab('skin');
+              }}
+              className={`flex items-center justify-center gap-1 h-11 px-1.5 rounded-xl text-[11px] min-[400px]:text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap min-w-0 ${
+                openTab === 'skin' ? btnActive : btnIdle
+              }`}
+            >
+              <span className="inline-flex items-center -space-x-1 shrink-0" aria-hidden="true">
+                {activeSkin.swatchColors.slice(0, 2).map((col, idx) => (
+                  <span
+                    key={idx}
+                    className="w-2.5 h-2.5 rounded-full ring-1 ring-black/25"
+                    style={{ backgroundColor: col }}
+                  />
+                ))}
+              </span>
+              <span>Скин</span>
+            </button>
+
+            <button
+              type="button"
+              aria-label="Фон"
+              aria-expanded={openTab === 'theme'}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                toggleTab('theme');
+              }}
+              className={`flex items-center justify-center gap-1 h-11 px-1.5 rounded-xl text-[11px] min-[400px]:text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap min-w-0 ${
+                openTab === 'theme' ? btnActive : btnIdle
+              }`}
+            >
+              <span
+                className="w-3 h-3 rounded-full ring-1 ring-white/30 shrink-0"
+                aria-hidden="true"
+                style={{
+                  background: `linear-gradient(135deg, ${activeTheme.topHex} 0%, ${activeTheme.midHex} 60%, ${activeTheme.bottomHex} 100%)`,
+                }}
+              />
+              <span>Фон</span>
+            </button>
+
+            <button
+              type="button"
+              aria-label="Грани"
+              aria-expanded={openTab === 'faces'}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                toggleTab('faces');
+              }}
+              className={`flex items-center justify-center gap-1 h-11 px-1.5 rounded-xl text-[11px] min-[400px]:text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap min-w-0 ${
+                openTab === 'faces' ? btnActive : btnIdle
+              }`}
+            >
+              <Grid3X3 className="w-3.5 h-3.5 shrink-0" />
+              <span>Грани</span>
+            </button>
+          </div>
+
+          <button
+            type="button"
+            aria-label="Скрыть панель управления"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              setOpenTab(null);
+              setCollapsed(true);
+            }}
+            className={`flex items-center justify-center w-11 h-11 rounded-xl shrink-0 cursor-pointer transition-colors ${btnIdle}`}
+          >
+            <ChevronDown className="w-5 h-5" />
+          </button>
+        </div>
 
         {/* Desktop Live Mode & Style Switcher Group */}
-        <button
-          type="button"
-          aria-label="Фигура"
-          aria-expanded={openTab === 'shape'}
-          onClick={(e) => {
-            e.currentTarget.blur();
-            toggleTab('shape');
-          }}
-          className={`hidden sm:flex items-center gap-1.5 h-9 px-3 rounded-xl text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-            openTab === 'shape' ? btnActive : btnIdle
-          }`}
-          title="Сменить фигуру или размер"
-        >
-          <ActiveShapeIcon className="w-3.5 h-3.5 shrink-0" />
-          <span>{label}</span>
-        </button>
-
-        <button
-          type="button"
-          aria-label="Скин"
-          aria-expanded={openTab === 'skin'}
-          onClick={(e) => {
-            e.currentTarget.blur();
-            toggleTab('skin');
-          }}
-          className={`hidden sm:flex items-center gap-1.5 h-9 px-3 rounded-xl text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-            openTab === 'skin' ? btnActive : btnIdle
-          }`}
-          title="Сменить материал"
-        >
-          <span className="inline-flex items-center -space-x-1 shrink-0" aria-hidden="true">
-            {activeSkin.swatchColors.map((col, idx) => (
-              <span
-                key={idx}
-                className="w-2.5 h-2.5 rounded-full ring-1 ring-black/25"
-                style={{ backgroundColor: col }}
-              />
-            ))}
-          </span>
-          <span className="hidden md:inline">{activeSkin.label}</span>
-        </button>
-
-        <button
-          type="button"
-          aria-label="Фон"
-          aria-expanded={openTab === 'theme'}
-          onClick={(e) => {
-            e.currentTarget.blur();
-            toggleTab('theme');
-          }}
-          className={`hidden sm:flex items-center justify-center w-9 h-9 rounded-xl transition-colors cursor-pointer shrink-0 ${
-            openTab === 'theme' ? btnActive : btnIdle
-          }`}
-          title={`Фон: ${activeTheme.label}`}
-        >
-          <span
-            className="w-4 h-4 rounded-full ring-1 ring-white/30"
-            style={{
-              background: `linear-gradient(135deg, ${activeTheme.topHex} 0%, ${activeTheme.midHex} 60%, ${activeTheme.bottomHex} 100%)`,
+        <div className="hidden sm:flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            aria-label="Фигура"
+            aria-expanded={openTab === 'shape'}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              toggleTab('shape');
             }}
-          />
-        </button>
+            className={`flex items-center gap-1.5 h-11 px-3.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              openTab === 'shape' ? btnActive : btnIdle
+            }`}
+            title="Сменить фигуру или размер"
+          >
+            <ActiveShapeIcon className="w-4 h-4 shrink-0" />
+            <span>{label}</span>
+          </button>
 
-        <button
-          type="button"
-          aria-label="Грани"
-          aria-expanded={openTab === 'faces'}
-          onClick={(e) => {
-            e.currentTarget.blur();
-            toggleTab('faces');
-          }}
-          className={`hidden sm:flex items-center justify-center w-9 h-9 rounded-xl transition-colors cursor-pointer shrink-0 ${
-            openTab === 'faces' ? btnActive : btnIdle
-          }`}
-          title="Кнопки вращения граней"
-        >
-          <Grid3X3 className="w-4 h-4" />
-        </button>
+          <button
+            type="button"
+            aria-label="Скин"
+            aria-expanded={openTab === 'skin'}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              toggleTab('skin');
+            }}
+            className={`flex items-center gap-1.5 h-11 px-3.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              openTab === 'skin' ? btnActive : btnIdle
+            }`}
+            title="Сменить материал"
+          >
+            <span className="inline-flex items-center -space-x-1 shrink-0" aria-hidden="true">
+              {activeSkin.swatchColors.map((col, idx) => (
+                <span
+                  key={idx}
+                  className="w-2.5 h-2.5 rounded-full ring-1 ring-black/25"
+                  style={{ backgroundColor: col }}
+                />
+              ))}
+            </span>
+            <span className="hidden md:inline">{activeSkin.label}</span>
+          </button>
 
-        <button
-          type="button"
-          aria-label="Скрыть панель управления"
-          title="Свернуть панель"
-          onClick={(e) => {
-            e.currentTarget.blur();
-            setOpenTab(null);
-            setCollapsed(true);
-          }}
-          className={`hidden sm:flex items-center justify-center w-8 h-9 rounded-xl transition-colors cursor-pointer shrink-0 ${
-            isLight ? 'text-[#475569] hover:text-[#0f172a]' : 'text-[#94a3b8] hover:text-[#f1f5f9]'
-          }`}
-        >
-          <ChevronDown className="w-4 h-4" />
-        </button>
+          <button
+            type="button"
+            aria-label="Фон"
+            aria-expanded={openTab === 'theme'}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              toggleTab('theme');
+            }}
+            className={`flex items-center justify-center w-11 h-11 rounded-xl transition-colors cursor-pointer shrink-0 ${
+              openTab === 'theme' ? btnActive : btnIdle
+            }`}
+            title={`Фон: ${activeTheme.label}`}
+          >
+            <span
+              className="w-4 h-4 rounded-full ring-1 ring-white/30"
+              style={{
+                background: `linear-gradient(135deg, ${activeTheme.topHex} 0%, ${activeTheme.midHex} 60%, ${activeTheme.bottomHex} 100%)`,
+              }}
+            />
+          </button>
+
+          <button
+            type="button"
+            aria-label="Грани"
+            aria-expanded={openTab === 'faces'}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              toggleTab('faces');
+            }}
+            className={`flex items-center justify-center w-11 h-11 rounded-xl transition-colors cursor-pointer shrink-0 ${
+              openTab === 'faces' ? btnActive : btnIdle
+            }`}
+            title="Кнопки вращения граней"
+          >
+            <Grid3X3 className="w-5 h-5" />
+          </button>
+
+          <button
+            type="button"
+            aria-label="Скрыть панель управления"
+            title="Свернуть панель"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              setOpenTab(null);
+              setCollapsed(true);
+            }}
+            className={`flex items-center justify-center w-10 h-11 rounded-xl transition-colors cursor-pointer shrink-0 ${
+              isLight ? 'text-[#475569] hover:text-[#0f172a]' : 'text-[#94a3b8] hover:text-[#f1f5f9]'
+            }`}
+          >
+            <ChevronDown className="w-5 h-5" />
+          </button>
+        </div>
       </div>
     </div>
   );

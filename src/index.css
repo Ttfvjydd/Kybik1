@@ -53,3 +53,32 @@
     animation: none;
   }
 }
+
+/* Safe-area spacing for Android edge-to-edge status bar, notification shade, camera cutout & gesture bar */
+.hud-safe-top {
+  padding-top: max(calc(env(safe-area-inset-top, 0px) + 14px), 44px);
+}
+
+.hud-safe-bottom {
+  padding-bottom: max(calc(env(safe-area-inset-bottom, 0px) + 16px), 34px);
+}
+
+.hud-safe-x {
+  padding-left: max(env(safe-area-inset-left, 0px), 12px);
+  padding-right: max(env(safe-area-inset-right, 0px), 12px);
+}
+
+@media (min-width: 640px) and (pointer: fine) {
+  .hud-safe-top {
+    padding-top: max(calc(env(safe-area-inset-top, 0px) + 20px), 24px);
+  }
+
+  .hud-safe-bottom {
+    padding-bottom: max(calc(env(safe-area-inset-bottom, 0px) + 16px), 20px);
+  }
+
+  .hud-safe-x {
+    padding-left: max(env(safe-area-inset-left, 0px), 24px);
+    padding-right: max(env(safe-area-inset-right, 0px), 24px);
+  }
+}

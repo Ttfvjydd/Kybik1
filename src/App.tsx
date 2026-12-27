@@ -31,10 +31,12 @@ import {
   pushPyraminxWithCancellation,
 } from './game/pyraminxLogic';
 import {
+  clearSolveRecords,
   loadBestRecords,
   loadMuted,
   loadPuzzleShape,
   loadSkinId,
+  loadSolveHistory,
   loadThemeId,
   saveBestRecord,
   saveMuted,
@@ -42,6 +44,7 @@ import {
   saveSkinId,
   saveThemeId,
 } from './game/storage';
+import { SolveHistoryMap } from './game/records';
 import { ThemeId, getThemeById } from './game/themes';
 import { SkinId } from './game/skins';
 import {
@@ -54,6 +57,7 @@ import {
   PuzzleMove,
   PuzzleShape,
   PyraminxMove,
+  RecordKey,
   getPuzzleDisplayLabel,
   getRecordKey,
 } from './game/types';
@@ -61,6 +65,7 @@ import { TitleScreen } from './components/TitleScreen';
 import { CubeHud } from './components/CubeHud';
 import { ControlDock } from './components/ControlDock';
 import { StatusModal } from './components/StatusModal';
+import { RecordsModal } from './components/RecordsModal';
 
 function getInitialAutoStart(): boolean {
   try {
@@ -108,8 +113,13 @@ export default function App() {
   const [themeId, setThemeId] = useState<ThemeId>(() => loadThemeId());
   const [skinId, setSkinId] = useState<SkinId>(() => loadSkinId());
   const [bestRecords, setBestRecords] = useState<BestRecordsMap>(() => loadBestRecords());
+  const [solveHistory, setSolveHistory] = useState<SolveHistoryMap>(() => loadSolveHistory());
+  const [recordsOpen, setRecordsOpen] = useState(false);
+  const [lastEntryId, setLastEntryId] = useState<string | null>(null);
   const [victorySnapshot, setVictorySnapshot] = useState<GameSnapshot | null>(null);
   const [contextLost, setContextLost] = useState(false);
+  const recordsOpenRef = useRef(false);
+  const resumeTimerOnRecordsCloseRef = useRef(false);
 
   const isCurrentPuzzleSolved = useCallback(() => {
     return shapeRef.current === 'pyraminx'
@@ -236,8 +246,10 @@ export default function App() {
         stopTimer();
         const totalMs = Math.round(timerAccumMsRef.current);
         const recKey = getRecordKey(currentShape, currentSize);
-        const { records, isNewBest, best } = saveBestRecord(recKey, totalMs, moveCount);
+        const { records, history, isNewBest, best, entryId } = saveBestRecord(recKey, totalMs, moveCount);
         setBestRecords(records);
+        setSolveHistory(history);
+        setLastEntryId(entryId);
         isScrambledRef.current = false;
         setIsScrambled(false);
         setBusy(false);
@@ -424,8 +436,44 @@ export default function App() {
   const handleReturnTitle = useCallback(() => {
     stopTimer();
     setVictorySnapshot(null);
+    setRecordsOpen(false);
+    recordsOpenRef.current = false;
+    resumeTimerOnRecordsCloseRef.current = false;
     updatePhase('title');
   }, [stopTimer, updatePhase]);
+
+  const handleOpenRecords = useCallback(() => {
+    if (phaseRef.current === 'playing' && timerRunningRef.current) {
+      stopTimer();
+      resumeTimerOnRecordsCloseRef.current = true;
+    } else {
+      resumeTimerOnRecordsCloseRef.current = false;
+    }
+    recordsOpenRef.current = true;
+    setRecordsOpen(true);
+  }, [stopTimer]);
+
+  const handleCloseRecords = useCallback(() => {
+    recordsOpenRef.current = false;
+    setRecordsOpen(false);
+    if (
+      resumeTimerOnRecordsCloseRef.current &&
+      phaseRef.current === 'playing' &&
+      isScrambledRef.current &&
+      !isCurrentPuzzleSolved()
+    ) {
+      timerStartedAtRef.current = performance.now();
+      timerRunningRef.current = true;
+    }
+    resumeTimerOnRecordsCloseRef.current = false;
+  }, [isCurrentPuzzleSolved]);
+
+  const handleClearRecords = useCallback((recordKey?: RecordKey) => {
+    const { records, history } = clearSolveRecords(recordKey);
+    setBestRecords(records);
+    setSolveHistory(history);
+    setLastEntryId(null);
+  }, []);
 
   const handleUndo = useCallback(() => {
     const renderer = rendererRef.current;
@@ -530,6 +578,14 @@ export default function App() {
 
       const key = e.key.toLowerCase();
 
+      if (recordsOpenRef.current) {
+        if (key === 'escape') {
+          e.preventDefault();
+          handleCloseRecords();
+        }
+        return;
+      }
+
       if (phaseRef.current === 'title') {
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
@@ -602,6 +658,7 @@ export default function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    handleCloseRecords,
     handleHint,
     handleNotationMove,
     handlePause,
@@ -656,6 +713,7 @@ export default function App() {
           best={currentBest}
           label={activeLabel}
           onStart={handleStart}
+          onOpenRecords={handleOpenRecords}
           onSelectShape={handleSelectShape}
           onSelectSize={handleSelectSize}
           onSelectTheme={handleSelectTheme}
@@ -677,6 +735,7 @@ export default function App() {
           onZoomIn={handleZoomIn}
           onZoomOut={handleZoomOut}
           onResetCamera={() => rendererRef.current?.resetCamera()}
+          onOpenRecords={handleOpenRecords}
           onPause={handlePause}
         />
       )}
@@ -707,6 +766,7 @@ export default function App() {
         <StatusModal
           mode="paused"
           onResume={handleResume}
+          onOpenRecords={handleOpenRecords}
           onPlayAgain={handlePlayAgain}
           onReturnTitle={handleReturnTitle}
         />
@@ -716,8 +776,19 @@ export default function App() {
         <StatusModal
           mode="victory"
           snapshot={victorySnapshot}
+          onOpenRecords={handleOpenRecords}
           onPlayAgain={handlePlayAgain}
           onReturnTitle={handleReturnTitle}
+        />
+      )}
+
+      {recordsOpen && (
+        <RecordsModal
+          history={solveHistory}
+          initialKey={getRecordKey(shape, size)}
+          highlightEntryId={lastEntryId}
+          onClose={handleCloseRecords}
+          onClear={handleClearRecords}
         />
       )}
     </main>
