@@ -630,9 +630,25 @@ export default function App() {
     setAuthLoading(true);
     try {
       if (isNativeCapacitorApp()) {
-        const result = await FirebaseAuthentication.signInWithGoogle({
-          skipNativeAuth: true,
-        });
+        let result;
+        try {
+          result = await FirebaseAuthentication.signInWithGoogle({
+            skipNativeAuth: true,
+            useCredentialManager: true,
+          });
+        } catch (cmError) {
+          const cmCode = String((cmError as { code?: string })?.code ?? '');
+          const cmMsg = String((cmError as { message?: string })?.message ?? '');
+          const cmLower = `${cmCode} ${cmMsg}`.toLowerCase();
+          if (cmLower.includes('cancel') || cmLower.includes('12501')) {
+            return;
+          }
+          // Fall back to classic Play Services Google Sign-In dialog if Credential Manager fails
+          result = await FirebaseAuthentication.signInWithGoogle({
+            skipNativeAuth: true,
+            useCredentialManager: false,
+          });
+        }
         const idToken = result.credential?.idToken;
         if (!idToken) {
           throw new Error('missing-id-token');
@@ -656,12 +672,23 @@ export default function App() {
       }
       setRecordsOpen(true);
       recordsOpenRef.current = true;
+      const detail = (code || message).slice(0, 120);
       if (code === 'auth/popup-blocked') {
         setAuthError('Браузер заблокировал окно входа. Разрешите всплывающие окна и попробуйте снова.');
       } else if (message === 'missing-id-token') {
-        setAuthError('Google не вернул токен входа. Проверьте SHA-1 и google-services.json в Firebase.');
+        setAuthError('Google не вернул токен входа. Добавьте SHA-1 в Firebase и обновите google-services.json.');
+      } else if (lower.includes('10:') || lower.includes('developer_error')) {
+        setAuthError(
+          `Ошибка настройки Google Sign-In (SHA-1 или google-services.json). Код: ${detail || '10'}`,
+        );
+      } else if (code === 'auth/unauthorized-domain') {
+        setAuthError('Этот домен не добавлен в Authorized domains в Firebase Authentication.');
       } else {
-        setAuthError('Не удалось войти через Google. Проверьте интернет и попробуйте ещё раз.');
+        setAuthError(
+          detail
+            ? `Не удалось войти через Google (${detail}).`
+            : 'Не удалось войти через Google. Проверьте интернет и попробуйте ещё раз.',
+        );
       }
     } finally {
       setAuthLoading(false);
