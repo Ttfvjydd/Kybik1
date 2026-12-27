@@ -83,6 +83,8 @@ jobs:
           fi
 
           echo "KEYSTORE_PATH=$KS_PATH" >> "$GITHUB_ENV"
+          echo "=== Android APK public SHA-1 fingerprint (for Firebase Console) ==="
+          keytool -list -v -keystore "$KS_PATH" -alias kub3d -storepass "$KEYSTORE_PASSWORD" | grep -E "SHA1:|SHA256:" || true
 
       - name: Set up Android SDK 35 components
         run: |

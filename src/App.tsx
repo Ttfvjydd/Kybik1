@@ -30,6 +30,8 @@ import {
   parsePyraminxNotation,
   pushPyraminxWithCancellation,
 } from './game/pyraminxLogic';
+import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
+import { auth, googleProvider, isNativeCapacitorApp, testConnection } from './firebase';
 import {
   clearSolveRecords,
   loadBestRecords,
@@ -39,11 +41,18 @@ import {
   loadSolveHistory,
   loadThemeId,
   saveBestRecord,
+  saveLocalRecordsSnapshot,
   saveMuted,
   savePuzzleShape,
   saveSkinId,
   saveThemeId,
 } from './game/storage';
+import {
+  deleteCloudSolves,
+  pushPreferencesToCloud,
+  pushSolveToCloud,
+  syncUserDataOnSignIn,
+} from './game/cloudSync';
 import { SolveHistoryMap } from './game/records';
 import { ThemeId, getThemeById } from './game/themes';
 import { SkinId } from './game/skins';
@@ -66,6 +75,7 @@ import { CubeHud } from './components/CubeHud';
 import { ControlDock } from './components/ControlDock';
 import { StatusModal } from './components/StatusModal';
 import { RecordsModal } from './components/RecordsModal';
+import { AuthAccountSummary } from './components/GoogleSignInBar';
 
 function getInitialAutoStart(): boolean {
   try {
@@ -118,8 +128,24 @@ export default function App() {
   const [lastEntryId, setLastEntryId] = useState<string | null>(null);
   const [victorySnapshot, setVictorySnapshot] = useState<GameSnapshot | null>(null);
   const [contextLost, setContextLost] = useState(false);
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [authLoading, setAuthLoading] = useState(false);
+  const [cloudSyncing, setCloudSyncing] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
   const recordsOpenRef = useRef(false);
   const resumeTimerOnRecordsCloseRef = useRef(false);
+  const prefsSyncTimerRef = useRef<number | null>(null);
+  const hydratedCloudUidRef = useRef<string | null>(null);
+  const applyingCloudPrefsRef = useRef(false);
+  const firebaseUidRef = useRef<string | null>(null);
+  firebaseUidRef.current = firebaseUser?.emailVerified ? firebaseUser.uid : null;
+  const mutedRef = useRef(muted);
+  mutedRef.current = muted;
+  const themeIdRef = useRef(themeId);
+  themeIdRef.current = themeId;
+  const skinIdRef = useRef(skinId);
+  skinIdRef.current = skinId;
 
   const isCurrentPuzzleSolved = useCallback(() => {
     return shapeRef.current === 'pyraminx'
@@ -250,6 +276,15 @@ export default function App() {
         setBestRecords(records);
         setSolveHistory(history);
         setLastEntryId(entryId);
+        const syncedUid = firebaseUidRef.current;
+        if (syncedUid) {
+          const savedEntry = history[recKey]?.find((e) => e.id === entryId);
+          if (savedEntry) {
+            void pushSolveToCloud(syncedUid, savedEntry).catch(() => {
+              // Error already logged by handleFirestoreError; local copy stays safe
+            });
+          }
+        }
         isScrambledRef.current = false;
         setIsScrambled(false);
         setBusy(false);
@@ -315,12 +350,113 @@ export default function App() {
 
     return () => {
       if (hintTimerRef.current !== null) window.clearTimeout(hintTimerRef.current);
+      if (prefsSyncTimerRef.current !== null) window.clearTimeout(prefsSyncTimerRef.current);
       renderer.dispose();
       rendererRef.current = null;
       audioRef.current?.dispose();
       audioRef.current = null;
     };
   }, [syncBodyAttributes]);
+
+  // Verify Firestore connectivity on boot and track Google Auth state
+  useEffect(() => {
+    void testConnection();
+    const unsub = onAuthStateChanged(auth, (user) => {
+      setFirebaseUser(user);
+      setAuthReady(true);
+      if (!user) {
+        hydratedCloudUidRef.current = null;
+        setAuthError(null);
+      }
+    });
+    return unsub;
+  }, []);
+
+  // Sync profile settings & merge solve history when signed in
+  useEffect(() => {
+    if (!authReady || !firebaseUser || !firebaseUser.emailVerified) return;
+    if (hydratedCloudUidRef.current === firebaseUser.uid) return;
+
+    let cancelled = false;
+    setCloudSyncing(true);
+    setAuthError(null);
+
+    syncUserDataOnSignIn(
+      firebaseUser,
+      {
+        themeId: themeIdRef.current,
+        skinId: skinIdRef.current,
+        puzzleShape: shapeRef.current,
+        muted: mutedRef.current,
+      },
+      loadSolveHistory(),
+    )
+      .then(({ preferences, history, bestRecords: mergedBest }) => {
+        if (cancelled) return;
+        hydratedCloudUidRef.current = firebaseUser.uid;
+        saveLocalRecordsSnapshot(mergedBest, history);
+        setSolveHistory(history);
+        setBestRecords(mergedBest);
+
+        applyingCloudPrefsRef.current = true;
+        setThemeId(preferences.themeId);
+        saveThemeId(preferences.themeId);
+        rendererRef.current?.setTheme(preferences.themeId);
+
+        setSkinId(preferences.skinId);
+        saveSkinId(preferences.skinId);
+        audioRef.current?.setSkin(preferences.skinId);
+        rendererRef.current?.setSkin(preferences.skinId);
+
+        setMuted(preferences.muted);
+        saveMuted(preferences.muted);
+        if (audioRef.current) audioRef.current.muted = preferences.muted;
+
+        savePuzzleShape(preferences.puzzleShape);
+        if (
+          preferences.puzzleShape !== shapeRef.current &&
+          !isScrambledRef.current &&
+          phaseRef.current !== 'playing'
+        ) {
+          shapeRef.current = preferences.puzzleShape;
+          setShape(preferences.puzzleShape);
+          rendererRef.current?.buildPuzzle(preferences.puzzleShape, sizeRef.current);
+        }
+        window.setTimeout(() => {
+          applyingCloudPrefsRef.current = false;
+        }, 0);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setAuthError('Не удалось синхронизировать облако. Локальные данные в безопасности.');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setCloudSyncing(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, firebaseUser]);
+
+  // Debounced cloud preferences save (skips initial hydration & no-op churn)
+  useEffect(() => {
+    const uid = firebaseUser?.emailVerified ? firebaseUser.uid : null;
+    if (!uid || hydratedCloudUidRef.current !== uid || applyingCloudPrefsRef.current) return;
+    if (prefsSyncTimerRef.current !== null) window.clearTimeout(prefsSyncTimerRef.current);
+    prefsSyncTimerRef.current = window.setTimeout(() => {
+      prefsSyncTimerRef.current = null;
+      void pushPreferencesToCloud(uid, {
+        themeId,
+        skinId,
+        puzzleShape: shape,
+        muted,
+      }).catch(() => {
+        // Logged in handleFirestoreError
+      });
+    }, 1200);
+  }, [firebaseUser, themeId, skinId, shape, muted]);
 
   useEffect(() => {
     const interval = window.setInterval(() => {
@@ -473,6 +609,52 @@ export default function App() {
     setBestRecords(records);
     setSolveHistory(history);
     setLastEntryId(null);
+    const syncedUid = firebaseUidRef.current;
+    if (syncedUid) {
+      void deleteCloudSolves(syncedUid, recordKey).catch(() => {
+        // Logged by handleFirestoreError
+      });
+    }
+  }, []);
+
+  const handleSignIn = useCallback(async () => {
+    setAuthError(null);
+    if (isNativeCapacitorApp()) {
+      setRecordsOpen(true);
+      recordsOpenRef.current = true;
+      setAuthError(
+        'В APK для входа через Google нужна нативная настройка (google-services.json и SHA-1 в Firebase Console).',
+      );
+      return;
+    }
+
+    setAuthLoading(true);
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (error) {
+      const code = (error as { code?: string })?.code ?? '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        return;
+      }
+      setRecordsOpen(true);
+      recordsOpenRef.current = true;
+      if (code === 'auth/popup-blocked') {
+        setAuthError('Браузер заблокировал окно входа. Разрешите всплывающие окна и попробуйте снова.');
+      } else {
+        setAuthError('Не удалось войти через Google. Проверьте интернет и попробуйте ещё раз.');
+      }
+    } finally {
+      setAuthLoading(false);
+    }
+  }, []);
+
+  const handleSignOut = useCallback(async () => {
+    setAuthError(null);
+    try {
+      await signOut(auth);
+    } catch {
+      setAuthError('Не удалось выйти из аккаунта.');
+    }
   }, []);
 
   const handleUndo = useCallback(() => {
@@ -674,6 +856,14 @@ export default function App() {
   const currentBest = bestRecords[getRecordKey(shape, size)] ?? null;
   const activeLabel = getPuzzleDisplayLabel(shape, size);
   const activeTheme = getThemeById(themeId);
+  const accountSummary: AuthAccountSummary | null = firebaseUser
+    ? {
+        uid: firebaseUser.uid,
+        displayName: firebaseUser.displayName || 'Игрок',
+        email: firebaseUser.email || '',
+        photoURL: firebaseUser.photoURL || '',
+      }
+    : null;
 
   return (
     <main
@@ -712,8 +902,13 @@ export default function App() {
           skinId={skinId}
           best={currentBest}
           label={activeLabel}
+          account={accountSummary}
+          authLoading={authLoading}
           onStart={handleStart}
           onOpenRecords={handleOpenRecords}
+          onSignIn={() => {
+            void handleSignIn();
+          }}
           onSelectShape={handleSelectShape}
           onSelectSize={handleSelectSize}
           onSelectTheme={handleSelectTheme}
@@ -787,6 +982,16 @@ export default function App() {
           history={solveHistory}
           initialKey={getRecordKey(shape, size)}
           highlightEntryId={lastEntryId}
+          account={accountSummary}
+          authLoading={authLoading}
+          syncing={cloudSyncing}
+          authError={authError}
+          onSignIn={() => {
+            void handleSignIn();
+          }}
+          onSignOut={() => {
+            void handleSignOut();
+          }}
           onClose={handleCloseRecords}
           onClear={handleClearRecords}
         />

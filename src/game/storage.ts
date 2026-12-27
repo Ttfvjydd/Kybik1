@@ -96,6 +96,18 @@ export function saveBestRecord(
   };
 }
 
+export function saveLocalRecordsSnapshot(
+  records: BestRecordsMap,
+  history: SolveHistoryMap,
+): void {
+  try {
+    window.localStorage.setItem(BEST_KEY, JSON.stringify(records));
+    window.localStorage.setItem(HISTORY_KEY, JSON.stringify(history));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export function clearSolveRecords(recordKey?: RecordKey): {
   records: BestRecordsMap;
   history: SolveHistoryMap;

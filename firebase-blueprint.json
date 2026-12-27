@@ -1,0 +1,119 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user preferences and profile metadata synced across devices (no email or PII stored).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owner (immutable)."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80,
+          "description": "Display name shown inside the user's account bar."
+        },
+        "photoURL": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500,
+          "description": "Optional HTTPS avatar URL from Google Auth."
+        },
+        "themeId": {
+          "type": "string",
+          "enum": ["slate", "midnight", "forest", "dusk", "sand", "sky"],
+          "description": "Selected scene background theme."
+        },
+        "skinId": {
+          "type": "string",
+          "enum": ["classic", "pastel", "carbon", "stickerless", "wood", "metallic", "glass"],
+          "description": "Selected puzzle material skin."
+        },
+        "puzzleShape": {
+          "type": "string",
+          "enum": ["cube", "cuboid", "pyraminx"],
+          "description": "Last selected puzzle shape."
+        },
+        "muted": {
+          "type": "boolean",
+          "description": "Whether audio is muted."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was created (immutable)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest preferences update."
+        }
+      },
+      "required": [
+        "ownerId",
+        "displayName",
+        "photoURL",
+        "themeId",
+        "skinId",
+        "puzzleShape",
+        "muted",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SolveRecord": {
+      "title": "SolveRecord",
+      "description": "A single completed solve synced to the owner's private cloud history.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owner (immutable)."
+        },
+        "recordKey": {
+          "type": "string",
+          "enum": ["2", "3", "4", "cuboid", "pyraminx"],
+          "description": "Puzzle mode bucket."
+        },
+        "timeMs": {
+          "type": "integer",
+          "description": "Solve duration in milliseconds (0..86400000)."
+        },
+        "moves": {
+          "type": "integer",
+          "description": "Number of player moves (0..100000)."
+        },
+        "dateIso": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40,
+          "description": "ISO date string when solved (empty string allowed for migrated legacy records)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the record was synced (immutable)."
+        }
+      },
+      "required": ["ownerId", "recordKey", "timeMs", "moves", "dateIso", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "UserProfile" },
+      "description": "Owner-only user profile and cross-device game settings."
+    },
+    "/users/{userId}/solves/{solveId}": {
+      "schema": { "$ref": "SolveRecord" },
+      "description": "Owner-only solve records history subcollection."
+    }
+  }
+}

@@ -8,6 +8,7 @@ import {
   formatRecordDate,
 } from '../game/records';
 import { formatTime } from '../game/cubeLogic';
+import { AuthAccountSummary, GoogleSignInBar } from './GoogleSignInBar';
 
 type RecordsTab = 'all' | RecordKey;
 
@@ -15,6 +16,12 @@ interface RecordsModalProps {
   history: SolveHistoryMap;
   initialKey: RecordKey;
   highlightEntryId?: string | null;
+  account: AuthAccountSummary | null;
+  authLoading: boolean;
+  syncing: boolean;
+  authError: string | null;
+  onSignIn: () => void;
+  onSignOut: () => void;
   onClose: () => void;
   onClear: (recordKey?: RecordKey) => void;
 }
@@ -23,6 +30,12 @@ export const RecordsModal: React.FC<RecordsModalProps> = ({
   history,
   initialKey,
   highlightEntryId,
+  account,
+  authLoading,
+  syncing,
+  authError,
+  onSignIn,
+  onSignOut,
   onClose,
   onClear,
 }) => {
@@ -86,6 +99,16 @@ export const RecordsModal: React.FC<RecordsModalProps> = ({
             <X className="w-5 h-5" />
           </button>
         </div>
+
+        {/* Google Account & Cloud Sync Bar */}
+        <GoogleSignInBar
+          account={account}
+          authLoading={authLoading}
+          syncing={syncing}
+          authError={authError}
+          onSignIn={onSignIn}
+          onSignOut={onSignOut}
+        />
 
         {/* Mode tabs */}
         <div className="px-3 sm:px-4 pt-3 pb-2 border-b border-[#263042] shrink-0 overflow-x-auto">

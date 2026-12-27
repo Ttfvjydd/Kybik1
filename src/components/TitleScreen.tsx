@@ -4,6 +4,7 @@ import { BestRecord, CubeSize, PUZZLE_SHAPES, PuzzleShape } from '../game/types'
 import { formatTime } from '../game/cubeLogic';
 import { SCENE_THEMES, ThemeId, getThemeById } from '../game/themes';
 import { CUBE_SKINS, SkinId } from '../game/skins';
+import { AuthAccountSummary, GoogleGIcon } from './GoogleSignInBar';
 
 interface TitleScreenProps {
   shape: PuzzleShape;
@@ -12,8 +13,11 @@ interface TitleScreenProps {
   skinId: SkinId;
   best: BestRecord | null;
   label: string;
+  account: AuthAccountSummary | null;
+  authLoading: boolean;
   onStart: () => void;
   onOpenRecords: () => void;
+  onSignIn: () => void;
   onSelectShape: (shape: PuzzleShape) => void;
   onSelectSize: (size: CubeSize) => void;
   onSelectTheme: (themeId: ThemeId) => void;
@@ -29,8 +33,11 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   skinId,
   best,
   label,
+  account,
+  authLoading,
   onStart,
   onOpenRecords,
+  onSignIn,
   onSelectShape,
   onSelectSize,
   onSelectTheme,
@@ -50,7 +57,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
     <div className="fixed inset-0 z-20 pointer-events-none flex flex-col justify-between hud-safe-top hud-safe-bottom hud-safe-x">
       {/* Top-left emblem, title, primary Start CTA + Records */}
       <div className="flex flex-wrap items-start justify-between gap-4">
-        <div className="max-w-sm pointer-events-auto">
+        <div className="max-w-md pointer-events-auto">
           <div className="flex items-center gap-3 mb-2">
             <svg
               width="42"
@@ -89,12 +96,12 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             Куб, кубоид 3×3×2 и пирамидка — вращайте грани и ставьте рекорды.
           </p>
 
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2 sm:gap-3">
             <button
               type="button"
               data-start="true"
               onClick={onStart}
-              className="h-12 px-8 rounded-xl bg-[#2563eb] hover:bg-[#1d4ed8] active:scale-[0.98] text-white text-base font-semibold shadow-lg transition-all cursor-pointer whitespace-nowrap shrink-0"
+              className="h-12 px-5 sm:px-8 rounded-xl bg-[#2563eb] hover:bg-[#1d4ed8] active:scale-[0.98] text-white text-[15px] sm:text-base font-semibold shadow-lg transition-all cursor-pointer whitespace-nowrap shrink-0"
             >
               Начать
             </button>
@@ -103,15 +110,52 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               type="button"
               data-testid="open-records-title"
               onClick={onOpenRecords}
-              className={`h-12 px-5 rounded-xl border flex items-center gap-2 text-sm sm:text-base font-semibold shadow-md active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`h-12 px-3.5 sm:px-5 rounded-xl border flex items-center gap-1.5 sm:gap-2 text-sm sm:text-base font-semibold shadow-md active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap shrink-0 ${
                 isLight
                   ? 'bg-white/95 border-[#b8c2d0] text-[#1f2633] hover:bg-[#f1f5f9]'
                   : 'bg-[#1c2432]/95 border-[#3d4a60] text-[#f1f5f9] hover:bg-[#263144]'
               }`}
             >
-              <Trophy className="w-5 h-5 text-[#f0b808] shrink-0" />
+              <Trophy className="w-4 h-4 sm:w-5 sm:h-5 text-[#f0b808] shrink-0" />
               <span>Рекорды</span>
             </button>
+
+            {account ? (
+              <button
+                type="button"
+                onClick={onOpenRecords}
+                className={`h-12 pl-1.5 pr-3 sm:pl-2 sm:pr-4 rounded-xl border flex items-center gap-2 text-sm font-semibold shadow-md active:scale-[0.98] transition-all cursor-pointer max-w-[160px] sm:max-w-[200px] ${
+                  isLight
+                    ? 'bg-white/95 border-[#b8c2d0] text-[#1f2633] hover:bg-[#f1f5f9]'
+                    : 'bg-[#1c2432]/95 border-[#3d4a60] text-[#f1f5f9] hover:bg-[#263144]'
+                }`}
+              >
+                {account.photoURL ? (
+                  <img
+                    src={account.photoURL}
+                    alt=""
+                    referrerPolicy="no-referrer"
+                    className="w-8 h-8 rounded-full object-cover shrink-0"
+                  />
+                ) : (
+                  <span className="w-8 h-8 rounded-full bg-[#2563eb] text-white text-xs font-bold flex items-center justify-center shrink-0">
+                    {(account.displayName || 'И').slice(0, 1).toUpperCase()}
+                  </span>
+                )}
+                <span className="truncate">{account.displayName.split(' ')[0]}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={authLoading}
+                data-testid="google-signin-title"
+                onClick={onSignIn}
+                className="h-12 px-3 sm:px-4 rounded-xl bg-white hover:bg-[#f1f5f9] border border-[#cbd5e1] disabled:opacity-60 text-[#0f172a] flex items-center gap-1.5 sm:gap-2 text-sm font-semibold shadow-md active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <GoogleGIcon className="w-4 h-4 shrink-0" />
+                <span>Войти</span>
+              </button>
+            )}
 
             {best && (
               <div className={`text-xs tabular-nums ${isLight ? 'text-[#475264]' : 'text-[#a8b4c7]'}`}>
