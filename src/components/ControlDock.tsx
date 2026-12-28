@@ -14,6 +14,9 @@ import {
   Box,
   Triangle,
   RectangleHorizontal,
+  Circle,
+  Diamond,
+  Hexagon,
   Check,
 } from 'lucide-react';
 import { CubeSize, PUZZLE_SHAPES, PuzzleShape } from '../game/types';
@@ -42,15 +45,20 @@ interface ControlDockProps {
   onNotationMove: (notation: string) => void;
 }
 
-const SIZES: CubeSize[] = [2, 3, 4];
+const SIZES: CubeSize[] = [2, 3, 4, 5];
 const CUBE_NOTATIONS = ['R', "R'", 'L', "L'", 'U', "U'", 'D', "D'", 'F', "F'", 'B', "B'"];
 const CUBOID_NOTATIONS = ['U', "U'", 'D', "D'", 'R2', 'L2', 'F2', 'B2'];
 const PYR_NOTATIONS = ['U', "U'", 'F', "F'", 'R', "R'", 'L', "L'", 'u', 'f', 'r', 'l'];
+const SKEWB_NOTATIONS = ['UFR', "UFR'", 'UFL', "UFL'", 'UBR', "UBR'", 'UBL', "UBL'"];
+const MEGAMINX_NOTATIONS = ['U', "U'", 'F', "F'", 'R', "R'", 'L', "L'", 'BR', "BR'", 'BL', "BL'"];
 
 const SHAPE_META: Record<PuzzleShape, { hint: string; icon: React.FC<{ className?: string }> }> = {
-  cube: { hint: '2×2 · 3×3 · 4×4', icon: Box },
+  cube: { hint: '2×2 – 5×5', icon: Box },
   cuboid: { hint: '2 слоя · 180°', icon: RectangleHorizontal },
+  sphere: { hint: 'Сфера · 90°', icon: Circle },
   pyraminx: { hint: 'Тетраэдр · 120°', icon: Triangle },
+  skewb: { hint: 'Углы · 120°', icon: Diamond },
+  megaminx: { hint: '12 граней · 72°', icon: Hexagon },
 };
 
 const POPOVER_TABS: Array<{ id: PopoverTab; label: string; icon: React.FC<{ className?: string }> }> = [
@@ -106,9 +114,13 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   const notations =
     shape === 'pyraminx'
       ? PYR_NOTATIONS
-      : shape === 'cuboid'
-        ? CUBOID_NOTATIONS
-        : CUBE_NOTATIONS;
+      : shape === 'skewb'
+        ? SKEWB_NOTATIONS
+        : shape === 'megaminx'
+          ? MEGAMINX_NOTATIONS
+          : shape === 'cuboid'
+            ? CUBOID_NOTATIONS
+            : CUBE_NOTATIONS;
 
   const ActiveShapeIcon = SHAPE_META[shape].icon;
 
@@ -244,9 +256,9 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                           <Icon className={`w-5 h-5 ${active ? 'text-[#3b82f6]' : textMuted}`} />
                           {active && <Check className="w-4 h-4 text-[#3b82f6]" />}
                         </div>
-                        <div>
-                          <div className="text-xs sm:text-sm font-bold leading-tight">{item.shortLabel}</div>
-                          <div className={`text-[10px] sm:text-[11px] leading-tight mt-0.5 ${textMuted}`}>
+                        <div className="w-full min-w-0">
+                          <div className="text-[11px] sm:text-sm font-bold leading-tight truncate">{item.shortLabel}</div>
+                          <div className={`text-[10px] sm:text-[11px] leading-tight mt-0.5 truncate ${textMuted}`}>
                             {SHAPE_META[item.id].hint}
                           </div>
                         </div>
@@ -394,7 +406,13 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                   ))}
                 </div>
                 <div className={`hidden sm:block text-[11px] text-center ${textMuted}`}>
-                  Клавиатура: R, L, U, D, F, B (с Shift — обратный ход)
+                  {shape === 'skewb'
+                    ? 'Клавиатура: R, L, U, B (с Shift — обратный ход)'
+                    : shape === 'pyraminx'
+                      ? 'Клавиатура: U, F, R, L (с Shift — обратный ход)'
+                      : shape === 'megaminx'
+                        ? 'Клавиатура: U, F, R, L, D (с Shift — обратный ход)'
+                        : 'Клавиатура: R, L, U, D, F, B (с Shift — обратный ход)'}
                 </div>
               </div>
             )}

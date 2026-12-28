@@ -38,9 +38,9 @@ function createSeededRng(seed: number) {
   };
 }
 
-test('createSolvedCube creates solved cubes for 2x2, 3x3, and 4x4 with expected cubie counts', () => {
-  const counts: Record<CubeSize, number> = { 2: 8, 3: 26, 4: 56 };
-  for (const size of [2, 3, 4] as CubeSize[]) {
+test('createSolvedCube creates solved cubes for 2x2 through 5x5 with expected cubie counts', () => {
+  const counts: Record<CubeSize, number> = { 2: 8, 3: 26, 4: 56, 5: 98 };
+  for (const size of [2, 3, 4, 5] as CubeSize[]) {
     const cube = createSolvedCube(size);
     assert.equal(cube.cubies.length, counts[size]);
     assert.equal(isCubeSolved(cube), true);

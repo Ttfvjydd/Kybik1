@@ -24,7 +24,7 @@ interface TitleScreenProps {
   onSelectSkin: (skinId: SkinId) => void;
 }
 
-const SIZES: CubeSize[] = [2, 3, 4];
+const SIZES: CubeSize[] = [2, 3, 4, 5];
 
 export const TitleScreen: React.FC<TitleScreenProps> = ({
   shape,
@@ -93,7 +93,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               isLight ? 'text-[#434d5e]' : 'text-[#b4bfd0]'
             }`}
           >
-            Куб, кубоид 3×3×2 и пирамидка — вращайте грани и ставьте рекорды.
+            Куб до 5×5, шар, кубоид, пирамидка, скьюб и мегаминкс — вращайте грани и ставьте рекорды.
           </p>
 
           <div className="flex flex-wrap items-center gap-2 sm:gap-3">
@@ -188,7 +188,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           {/* Row 1: Shape, Size (when cube), Studio backgrounds */}
           <div className="flex flex-wrap items-center justify-center gap-2">
             <div
-              className={`inline-flex items-center gap-1 p-1 rounded-xl ${wellCls}`}
+              className={`grid grid-cols-3 sm:inline-flex items-center gap-1 p-1 rounded-xl w-full sm:w-auto ${wellCls}`}
               role="group"
               aria-label="Фигура головоломки"
             >
@@ -198,7 +198,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                   type="button"
                   aria-pressed={shape === item.id}
                   onClick={() => onSelectShape(item.id)}
-                  className={`h-10 px-3.5 text-xs sm:text-sm font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`h-9 sm:h-10 px-2 sm:px-3.5 text-[11px] sm:text-sm font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     shape === item.id
                       ? isLight
                         ? 'bg-white text-[#0f172a] shadow-xs'
@@ -269,9 +269,9 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             </div>
           </div>
 
-          {/* Row 2: Compact skin swatch bar */}
+          {/* Row 2: Compact symmetrical skin swatch bar (2x4 mobile, 1x8 desktop) */}
           <div
-            className="flex flex-wrap items-center justify-center gap-1.5"
+            className="grid grid-cols-4 sm:flex sm:flex-wrap items-center justify-center gap-1.5 w-full sm:w-auto"
             role="group"
             aria-label="Скин головоломки"
           >
@@ -283,7 +283,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                   type="button"
                   aria-pressed={active}
                   onClick={() => onSelectSkin(sk.id)}
-                  className={`flex items-center gap-2 h-10 px-3 rounded-xl text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 h-11 sm:h-10 px-1 sm:px-3 rounded-xl text-[10px] sm:text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 cursor-pointer min-w-0 ${
                     active
                       ? isLight
                         ? 'bg-[#eff6ff] border-[#2563eb] text-[#1e3a8a]'
@@ -293,12 +293,12 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                         : 'bg-[#1c2432] border-transparent text-[#cbd5e1] hover:bg-[#263144]'
                   }`}
                 >
-                  <span className="inline-flex h-2.5 w-5 rounded-sm overflow-hidden shrink-0" aria-hidden="true">
+                  <span className="inline-flex h-2 w-6 sm:h-2.5 sm:w-5 rounded-sm overflow-hidden shrink-0" aria-hidden="true">
                     {sk.swatchColors.map((col, idx) => (
                       <span key={idx} className="flex-1 h-full" style={{ backgroundColor: col }} />
                     ))}
                   </span>
-                  <span>{sk.label}</span>
+                  <span className="truncate max-w-full">{sk.label}</span>
                 </button>
               );
             })}

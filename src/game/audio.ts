@@ -161,6 +161,25 @@ const SKIN_VOICES: Record<SkinId, MaterialVoice> = {
     tickQ: 6.2,
     tickVol: 0.048,
   },
+  neon: {
+    slideFreq: 1850,
+    slideEndFreq: 2850,
+    slideQ: 2.9,
+    slideVol: 0.072,
+    snapNoiseFreq: 2650,
+    snapNoiseQ: 3.9,
+    snapNoiseVol: 0.14,
+    bodyOscType: 'sine',
+    bodyStartHz: 520,
+    bodyEndHz: 180,
+    bodyVol: 0.085,
+    pingHz: 1320,
+    pingVol: 0.036,
+    pingDecay: 0.075,
+    tickFreq: 3100,
+    tickQ: 5.0,
+    tickVol: 0.056,
+  },
 };
 
 export type SnapWeight = 'turn' | 'undo' | 'hint' | 'scramble' | 'cancel';

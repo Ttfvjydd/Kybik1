@@ -112,12 +112,16 @@ export function createSolvedCuboid(): CubeState {
   return { size: 3, shape: 'cuboid', cubies };
 }
 
-/** Creates a solved grid-based puzzle state for cube or cuboid. */
+/** Creates a solved grid-based puzzle state for cube, cuboid, or sphere. */
 export function createSolvedGridPuzzle(
-  shape: 'cube' | 'cuboid',
+  shape: 'cube' | 'cuboid' | 'sphere',
   size: CubeSize,
 ): CubeState {
   if (shape === 'cuboid') return createSolvedCuboid();
+  if (shape === 'sphere') {
+    const s = createSolvedCube(3);
+    return { size: 3, shape: 'sphere', cubies: s.cubies };
+  }
   return createSolvedCube(size);
 }
 
@@ -418,14 +422,25 @@ export function getNextHintMove(
   };
 }
 
-/** Generates a scramble sequence for cube or cuboid 3x3x2. */
+/** Generates a scramble sequence for cube, cuboid 3x3x2, or sphere 3x3. */
 export function generateScramble(
   size: CubeSize,
   length?: number,
   rng: () => number = Math.random,
-  shape: 'cube' | 'cuboid' = 'cube',
+  shape: 'cube' | 'cuboid' | 'sphere' = 'cube',
 ): CubeMove[] {
-  const defaultLength = shape === 'cuboid' ? 14 : size === 2 ? 10 : size === 3 ? 18 : 24;
+  const defaultLength =
+    shape === 'cuboid'
+      ? 14
+      : shape === 'sphere'
+        ? 18
+        : size === 2
+          ? 10
+          : size === 3
+            ? 18
+            : size === 4
+              ? 24
+              : 28;
   const count = length ?? defaultLength;
   const axes: Axis[] = ['x', 'y', 'z'];
   const dirs: Direction[] = [1, -1];
@@ -440,8 +455,8 @@ export function generateScramble(
     if (shape === 'cuboid') {
       const valid = axis === 'y' ? [-1, 1] : [-2, 2];
       layer = valid[Math.floor(rng() * valid.length)];
-    } else if (size === 4 && shape === 'cube') {
-      const coords = getLayerCoords(4);
+    } else if ((size === 4 || size === 5) && shape === 'cube') {
+      const coords = getLayerCoords(size).filter((c) => c !== 0);
       layer = coords[Math.floor(rng() * coords.length)];
     } else {
       const max = size - 1;

@@ -1,6 +1,14 @@
 import { StickerColor } from './types';
 
-export type SkinId = 'classic' | 'pastel' | 'carbon' | 'stickerless' | 'wood' | 'metallic' | 'glass';
+export type SkinId =
+  | 'classic'
+  | 'glass'
+  | 'neon'
+  | 'pastel'
+  | 'carbon'
+  | 'stickerless'
+  | 'wood'
+  | 'metallic';
 
 export type SkinTextureKind = 'grain' | 'carbon' | 'wood' | 'brushed';
 
@@ -15,6 +23,8 @@ export interface CubeSkin {
   bodyTexture: SkinTextureKind;
   bodyTransparent?: boolean;
   bodyOpacity?: number;
+  bodyEmissive?: string;
+  bodyEmissiveIntensity?: number;
   stickerRoughness: number;
   stickerWhiteRoughness: number;
   stickerMetalness: number;
@@ -25,6 +35,8 @@ export interface CubeSkin {
   stickerTexture: SkinTextureKind | null;
   stickerTransparent?: boolean;
   stickerOpacity?: number;
+  stickerEmissive?: Record<StickerColor, string>;
+  stickerEmissiveIntensity?: number;
   stickerScale: number;
   colors: Record<StickerColor, string>;
 }
@@ -86,6 +98,44 @@ export const CUBE_SKINS: CubeSkin[] = [
       orange: '#d64c09',
       green: '#0b8c46',
       blue: '#134fc2',
+    },
+  },
+  {
+    id: 'neon',
+    label: 'Неон',
+    swatchColors: ['#ff1168', '#00e676', '#1e88ff'],
+    bodyHex: '#070912',
+    bodyRoughness: 0.3,
+    bodyMetalness: 0.56,
+    bodyBumpScale: 0.008,
+    bodyTexture: 'grain',
+    bodyEmissive: '#091430',
+    bodyEmissiveIntensity: 0.45,
+    stickerRoughness: 0.24,
+    stickerWhiteRoughness: 0.26,
+    stickerMetalness: 0.06,
+    stickerClearcoat: 0.78,
+    stickerClearcoatRoughness: 0.14,
+    stickerEnvIntensity: 0.48,
+    stickerBumpScale: 0.0,
+    stickerTexture: null,
+    stickerEmissive: {
+      white: '#00d9ff',
+      yellow: '#ffea00',
+      red: '#ff0055',
+      orange: '#ff5500',
+      green: '#00e676',
+      blue: '#0066ff',
+    },
+    stickerEmissiveIntensity: 0.68,
+    stickerScale: 0.99,
+    colors: {
+      white: '#b8f4ff',
+      yellow: '#c9a800',
+      red: '#9e0036',
+      orange: '#b33800',
+      green: '#007a3d',
+      blue: '#0042a8',
     },
   },
   {

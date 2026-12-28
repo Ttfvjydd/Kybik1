@@ -50,7 +50,7 @@ test('sanitizers enforce blueprint bounds and block unsafe URLs or IDs', () => {
   const prefs = sanitizeUserPreferences({
     themeId: 'invalid' as never,
     skinId: 'diamond' as never,
-    puzzleShape: 'sphere' as never,
+    puzzleShape: 'cylinder' as never,
     muted: true,
   });
   assert.deepEqual(prefs, {
@@ -58,6 +58,18 @@ test('sanitizers enforce blueprint bounds and block unsafe URLs or IDs', () => {
     skinId: 'classic',
     puzzleShape: 'cube',
     muted: true,
+  });
+  const validNew = sanitizeUserPreferences({
+    themeId: 'midnight',
+    skinId: 'neon',
+    puzzleShape: 'megaminx',
+    muted: false,
+  });
+  assert.deepEqual(validNew, {
+    themeId: 'midnight',
+    skinId: 'neon',
+    puzzleShape: 'megaminx',
+    muted: false,
   });
 
   const solve = sanitizeSolveEntry({

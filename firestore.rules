@@ -36,15 +36,15 @@ service cloud.firestore {
     }
 
     function isValidSkinId(val) {
-      return val is string && val in ['classic', 'pastel', 'carbon', 'stickerless', 'wood', 'metallic', 'glass'];
+      return val is string && val in ['classic', 'pastel', 'carbon', 'stickerless', 'wood', 'metallic', 'glass', 'neon'];
     }
 
     function isValidShape(val) {
-      return val is string && val in ['cube', 'cuboid', 'pyraminx'];
+      return val is string && val in ['cube', 'cuboid', 'sphere', 'pyraminx', 'skewb', 'megaminx'];
     }
 
     function isValidRecordKey(val) {
-      return val is string && val in ['2', '3', '4', 'cuboid', 'pyraminx'];
+      return val is string && val in ['2', '3', '4', '5', 'cuboid', 'sphere', 'pyraminx', 'skewb', 'megaminx'];
     }
 
     function isValidUserProfile(data) {

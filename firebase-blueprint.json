@@ -31,12 +31,12 @@
         },
         "skinId": {
           "type": "string",
-          "enum": ["classic", "pastel", "carbon", "stickerless", "wood", "metallic", "glass"],
+          "enum": ["classic", "pastel", "carbon", "stickerless", "wood", "metallic", "glass", "neon"],
           "description": "Selected puzzle material skin."
         },
         "puzzleShape": {
           "type": "string",
-          "enum": ["cube", "cuboid", "pyraminx"],
+          "enum": ["cube", "cuboid", "sphere", "pyraminx", "skewb", "megaminx"],
           "description": "Last selected puzzle shape."
         },
         "muted": {
@@ -80,7 +80,7 @@
         },
         "recordKey": {
           "type": "string",
-          "enum": ["2", "3", "4", "cuboid", "pyraminx"],
+          "enum": ["2", "3", "4", "5", "cuboid", "sphere", "pyraminx", "skewb", "megaminx"],
           "description": "Puzzle mode bucket."
         },
         "timeMs": {

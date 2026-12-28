@@ -31,6 +31,30 @@ import {
   pushPyraminxWithCancellation,
 } from './game/pyraminxLogic';
 import {
+  SkewbState,
+  applySkewbMove,
+  createSolvedSkewb,
+  formatSkewbNotation,
+  generateSkewbScramble,
+  getNextSkewbHint,
+  invertSkewbMove,
+  isSkewbSolved,
+  parseSkewbNotation,
+  pushSkewbWithCancellation,
+} from './game/skewbLogic';
+import {
+  MegaminxState,
+  applyMegaminxMove,
+  createSolvedMegaminx,
+  formatMegaminxNotation,
+  generateMegaminxScramble,
+  getNextMegaminxHint,
+  invertMegaminxMove,
+  isMegaminxSolved,
+  parseMegaminxNotation,
+  pushMegaminxWithCancellation,
+} from './game/megaminxLogic';
+import {
   GoogleAuthProvider,
   onAuthStateChanged,
   signInWithCredential,
@@ -71,10 +95,12 @@ import {
   CubeState,
   GamePhase,
   GameSnapshot,
+  MegaminxMove,
   PuzzleMove,
   PuzzleShape,
   PyraminxMove,
   RecordKey,
+  SkewbMove,
   getPuzzleDisplayLabel,
   getRecordKey,
 } from './game/types';
@@ -105,11 +131,18 @@ export default function App() {
   const phaseRef = useRef<GamePhase>(getInitialAutoStart() ? 'playing' : 'title');
 
   const cubeStateRef = useRef<CubeState>(
-    createSolvedGridPuzzle(initialShape === 'pyraminx' ? 'cube' : initialShape, 3),
+    createSolvedGridPuzzle(
+      initialShape === 'cuboid' || initialShape === 'sphere' ? initialShape : 'cube',
+      3,
+    ),
   );
   const pyrStateRef = useRef<PyraminxState>(createSolvedPyraminx());
+  const skewbStateRef = useRef<SkewbState>(createSolvedSkewb());
+  const megaminxStateRef = useRef<MegaminxState>(createSolvedMegaminx());
   const cubeStackRef = useRef<CubeMove[]>([]);
   const pyrStackRef = useRef<PyraminxMove[]>([]);
+  const skewbStackRef = useRef<SkewbMove[]>([]);
+  const megaminxStackRef = useRef<MegaminxMove[]>([]);
   const playerMovesRef = useRef<PuzzleMove[]>([]);
   const isScrambledRef = useRef(false);
   const timerRunningRef = useRef(false);
@@ -117,6 +150,7 @@ export default function App() {
   const timerStartedAtRef = useRef(0);
   const scrambleCountRef = useRef(0);
   const hintTimerRef = useRef<number | null>(null);
+  const hintMoveTimerRef = useRef<number | null>(null);
 
   const [phase, setPhase] = useState<GamePhase>(phaseRef.current);
   const [shape, setShape] = useState<PuzzleShape>(initialShape);
@@ -156,9 +190,19 @@ export default function App() {
   skinIdRef.current = skinId;
 
   const isCurrentPuzzleSolved = useCallback(() => {
-    return shapeRef.current === 'pyraminx'
-      ? isPyraminxSolved(pyrStateRef.current)
-      : isCubeSolved(cubeStateRef.current);
+    const s = shapeRef.current;
+    if (s === 'pyraminx') return isPyraminxSolved(pyrStateRef.current);
+    if (s === 'skewb') return isSkewbSolved(skewbStateRef.current);
+    if (s === 'megaminx') return isMegaminxSolved(megaminxStateRef.current);
+    return isCubeSolved(cubeStateRef.current);
+  }, []);
+
+  const hasCurrentHint = useCallback(() => {
+    const s = shapeRef.current;
+    if (s === 'pyraminx') return pyrStackRef.current.length > 0;
+    if (s === 'skewb') return skewbStackRef.current.length > 0;
+    if (s === 'megaminx') return megaminxStackRef.current.length > 0;
+    return cubeStackRef.current.length > 0;
   }, []);
 
   const syncTimerDom = useCallback(() => {
@@ -230,6 +274,12 @@ export default function App() {
       if (move.kind === 'pyraminx') {
         pyrStateRef.current = applyPyraminxMove(pyrStateRef.current, move);
         pyrStackRef.current = pushPyraminxWithCancellation(pyrStackRef.current, move);
+      } else if (move.kind === 'skewb') {
+        skewbStateRef.current = applySkewbMove(skewbStateRef.current, move);
+        skewbStackRef.current = pushSkewbWithCancellation(skewbStackRef.current, move);
+      } else if (move.kind === 'megaminx') {
+        megaminxStateRef.current = applyMegaminxMove(megaminxStateRef.current, move);
+        megaminxStackRef.current = pushMegaminxWithCancellation(megaminxStackRef.current, move);
       } else {
         cubeStateRef.current = applyMove(cubeStateRef.current, move);
         cubeStackRef.current = pushWithCancellation(
@@ -245,11 +295,7 @@ export default function App() {
         audioRef.current?.playSnap('scramble');
         if (scrambleCountRef.current === 0) {
           setBusy(false);
-          const hasHint =
-            currentShape === 'pyraminx'
-              ? pyrStackRef.current.length > 0
-              : cubeStackRef.current.length > 0;
-          setCanHint(hasHint);
+          setCanHint(hasCurrentHint());
         }
         syncBodyAttributes(phaseRef.current);
         return;
@@ -270,11 +316,7 @@ export default function App() {
       const moveCount = playerMovesRef.current.length;
       setMoves(moveCount);
       setCanUndo(moveCount > 0);
-      setCanHint(
-        currentShape === 'pyraminx'
-          ? pyrStackRef.current.length > 0
-          : cubeStackRef.current.length > 0,
-      );
+      setCanHint(hasCurrentHint());
 
       if (isScrambledRef.current && isCurrentPuzzleSolved() && phaseRef.current === 'playing') {
         stopTimer();
@@ -313,7 +355,7 @@ export default function App() {
 
       syncBodyAttributes(phaseRef.current);
     },
-    [isCurrentPuzzleSolved, stopTimer, syncBodyAttributes, updatePhase],
+    [hasCurrentHint, isCurrentPuzzleSolved, stopTimer, syncBodyAttributes, updatePhase],
   );
 
   const onMoveCommittedRef = useRef(handleMoveCommitted);
@@ -358,6 +400,7 @@ export default function App() {
 
     return () => {
       if (hintTimerRef.current !== null) window.clearTimeout(hintTimerRef.current);
+      if (hintMoveTimerRef.current !== null) window.clearTimeout(hintMoveTimerRef.current);
       if (prefsSyncTimerRef.current !== null) window.clearTimeout(prefsSyncTimerRef.current);
       renderer.dispose();
       rendererRef.current = null;
@@ -483,14 +526,25 @@ export default function App() {
       setSize(targetSize);
       savePuzzleShape(targetShape);
 
+      if (hintMoveTimerRef.current !== null) {
+        window.clearTimeout(hintMoveTimerRef.current);
+        hintMoveTimerRef.current = null;
+      }
+
       if (targetShape === 'pyraminx') {
         pyrStateRef.current = createSolvedPyraminx();
+      } else if (targetShape === 'skewb') {
+        skewbStateRef.current = createSolvedSkewb();
+      } else if (targetShape === 'megaminx') {
+        megaminxStateRef.current = createSolvedMegaminx();
       } else {
         cubeStateRef.current = createSolvedGridPuzzle(targetShape, targetSize);
       }
 
       cubeStackRef.current = [];
       pyrStackRef.current = [];
+      skewbStackRef.current = [];
+      megaminxStackRef.current = [];
       playerMovesRef.current = [];
       scrambleCountRef.current = 0;
       isScrambledRef.current = false;
@@ -512,10 +566,17 @@ export default function App() {
     const renderer = rendererRef.current;
     if (!renderer || renderer.isBusy()) return;
 
+    if (hintMoveTimerRef.current !== null) {
+      window.clearTimeout(hintMoveTimerRef.current);
+      hintMoveTimerRef.current = null;
+    }
+
     const currentShape = shapeRef.current;
     const currentSize = sizeRef.current;
     cubeStackRef.current = [];
     pyrStackRef.current = [];
+    skewbStackRef.current = [];
+    megaminxStackRef.current = [];
     playerMovesRef.current = [];
 
     let scrambleMoves: PuzzleMove[];
@@ -523,6 +584,14 @@ export default function App() {
       pyrStateRef.current = createSolvedPyraminx();
       renderer.buildPuzzle('pyraminx', currentSize);
       scrambleMoves = generatePyraminxScramble(11);
+    } else if (currentShape === 'skewb') {
+      skewbStateRef.current = createSolvedSkewb();
+      renderer.buildPuzzle('skewb', currentSize);
+      scrambleMoves = generateSkewbScramble(11);
+    } else if (currentShape === 'megaminx') {
+      megaminxStateRef.current = createSolvedMegaminx();
+      renderer.buildPuzzle('megaminx', currentSize);
+      scrambleMoves = generateMegaminxScramble(20);
     } else {
       cubeStateRef.current = createSolvedGridPuzzle(currentShape, currentSize);
       renderer.buildPuzzle(currentShape, currentSize);
@@ -539,8 +608,17 @@ export default function App() {
     clearHintText();
     resetTimer();
 
+    const scrambleDuration =
+      currentShape === 'megaminx'
+        ? 0.065
+        : currentShape === 'cube' && currentSize >= 4
+          ? currentSize === 5
+            ? 0.055
+            : 0.065
+          : 0.085;
+
     renderer.enqueueMoves(scrambleMoves, {
-      duration: currentSize === 4 && currentShape === 'cube' ? 0.065 : 0.085,
+      duration: scrambleDuration,
       silent: false,
       source: 'scramble',
     });
@@ -710,8 +788,19 @@ export default function App() {
   const handleUndo = useCallback(() => {
     const renderer = rendererRef.current;
     if (!renderer || renderer.isBusy() || playerMovesRef.current.length === 0) return;
+    if (hintMoveTimerRef.current !== null) {
+      window.clearTimeout(hintMoveTimerRef.current);
+      hintMoveTimerRef.current = null;
+    }
     const last = playerMovesRef.current[playerMovesRef.current.length - 1];
-    const inv: PuzzleMove = last.kind === 'pyraminx' ? invertPyraminxMove(last) : invertMove(last);
+    const inv: PuzzleMove =
+      last.kind === 'pyraminx'
+        ? invertPyraminxMove(last)
+        : last.kind === 'skewb'
+          ? invertSkewbMove(last)
+          : last.kind === 'megaminx'
+            ? invertMegaminxMove(last)
+            : invertMove(last);
     clearHintText();
     renderer.enqueueMoves([inv], { duration: 0.16, source: 'undo' });
   }, [clearHintText]);
@@ -719,39 +808,67 @@ export default function App() {
   const handleHint = useCallback(() => {
     const renderer = rendererRef.current;
     if (!renderer || renderer.isBusy()) return;
-
-    if (shapeRef.current === 'pyraminx') {
-      const nextHint = getNextPyraminxHint(pyrStackRef.current);
-      if (!nextHint) return;
-      const label = formatPyraminxNotation(nextHint);
-      setHintText(`Подсказка: ${label}`);
-      clearHintText(1600);
-      renderer.highlightLayer(nextHint);
-      renderer.enqueueMoves([nextHint], { duration: 0.24, source: 'hint' });
-      return;
+    if (hintMoveTimerRef.current !== null) {
+      window.clearTimeout(hintMoveTimerRef.current);
+      hintMoveTimerRef.current = null;
     }
 
-    const nextHint = getNextHintMove(cubeStackRef.current, sizeRef.current, shapeRef.current);
+    let nextHint: PuzzleMove | null = null;
+    let label = '';
+    const s = shapeRef.current;
+
+    if (s === 'pyraminx') {
+      nextHint = getNextPyraminxHint(pyrStackRef.current);
+      if (nextHint) label = formatPyraminxNotation(nextHint);
+    } else if (s === 'skewb') {
+      nextHint = getNextSkewbHint(skewbStackRef.current);
+      if (nextHint) label = formatSkewbNotation(nextHint);
+    } else if (s === 'megaminx') {
+      nextHint = getNextMegaminxHint(megaminxStackRef.current);
+      if (nextHint) label = formatMegaminxNotation(nextHint);
+    } else {
+      nextHint = getNextHintMove(cubeStackRef.current, sizeRef.current, s);
+      if (nextHint) label = formatMoveNotation(nextHint, sizeRef.current, s);
+    }
+
     if (!nextHint) return;
-    const label = formatMoveNotation(nextHint, sizeRef.current, shapeRef.current);
+    const moveToRun = nextHint;
     setHintText(`Подсказка: ${label}`);
-    clearHintText(1600);
-    renderer.highlightLayer(nextHint);
-    renderer.enqueueMoves([nextHint], { duration: 0.24, source: 'hint' });
+    clearHintText(1900);
+    renderer.highlightLayer(moveToRun);
+    hintMoveTimerRef.current = window.setTimeout(() => {
+      hintMoveTimerRef.current = null;
+      if (rendererRef.current && !rendererRef.current.isBusy() && phaseRef.current === 'playing') {
+        rendererRef.current.enqueueMoves([moveToRun], { duration: 0.42, source: 'hint' });
+      }
+    }, 260);
   }, [clearHintText]);
 
   const handleNotationMove = useCallback((notation: string) => {
     const renderer = rendererRef.current;
     if (!renderer || renderer.isBusy() || phaseRef.current !== 'playing') return;
+    const s = shapeRef.current;
 
-    if (shapeRef.current === 'pyraminx') {
+    if (s === 'pyraminx') {
       const move = parsePyraminxNotation(notation);
       if (!move) return;
       renderer.enqueueMoves([move], { duration: 0.2, source: 'player' });
       return;
     }
+    if (s === 'skewb') {
+      const move = parseSkewbNotation(notation);
+      if (!move) return;
+      renderer.enqueueMoves([move], { duration: 0.22, source: 'player' });
+      return;
+    }
+    if (s === 'megaminx') {
+      const move = parseMegaminxNotation(notation);
+      if (!move) return;
+      renderer.enqueueMoves([move], { duration: 0.2, source: 'player' });
+      return;
+    }
 
-    const move = parseMoveNotation(notation, sizeRef.current, shapeRef.current);
+    const move = parseMoveNotation(notation, sizeRef.current, s);
     if (!move) return;
     renderer.enqueueMoves([move], { duration: move.quarterTurns === 2 ? 0.22 : 0.19, source: 'player' });
   }, []);
@@ -875,6 +992,24 @@ export default function App() {
         if (pyrMap[key]) {
           e.preventDefault();
           handleNotationMove(e.shiftKey ? `${pyrMap[key]}'` : pyrMap[key]);
+        }
+        return;
+      }
+
+      if (shapeRef.current === 'skewb') {
+        const skMap: Record<string, string> = { r: 'UFR', l: 'UFL', u: 'UBR', b: 'UBL' };
+        if (skMap[key]) {
+          e.preventDefault();
+          handleNotationMove(e.shiftKey ? `${skMap[key]}'` : skMap[key]);
+        }
+        return;
+      }
+
+      if (shapeRef.current === 'megaminx') {
+        const megaMap: Record<string, string> = { u: 'U', f: 'F', r: 'R', l: 'L', d: 'D' };
+        if (megaMap[key]) {
+          e.preventDefault();
+          handleNotationMove(e.shiftKey ? `${megaMap[key]}'` : megaMap[key]);
         }
         return;
       }

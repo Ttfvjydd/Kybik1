@@ -20,8 +20,12 @@ export const ALL_RECORD_MODES: PuzzleModeMeta[] = [
   { key: '3', label: 'Куб 3×3', shortLabel: '3×3' },
   { key: '2', label: 'Куб 2×2', shortLabel: '2×2' },
   { key: '4', label: 'Куб 4×4', shortLabel: '4×4' },
+  { key: '5', label: 'Куб 5×5', shortLabel: '5×5' },
   { key: 'cuboid', label: 'Кубоид 3×3×2', shortLabel: '3×3×2' },
+  { key: 'sphere', label: 'Шар 3×3', shortLabel: 'Шар' },
   { key: 'pyraminx', label: 'Пирамидка', shortLabel: 'Пирамида' },
+  { key: 'skewb', label: 'Скьюб', shortLabel: 'Скьюб' },
+  { key: 'megaminx', label: 'Мегаминкс', shortLabel: 'Мегаминкс' },
 ];
 
 export const MAX_RECORDS_PER_MODE = 10;

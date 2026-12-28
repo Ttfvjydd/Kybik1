@@ -24,6 +24,46 @@ import {
   permuteIndex,
 } from './pyraminxLogic';
 import {
+  SKEWB_CORNER_DIRS,
+  SKEWB_CUT_NORMALS,
+  SkewbPieceState,
+  createSolvedSkewb,
+  formatSkewbNotation,
+  getSkewbPieceDefs,
+  isPieceInSkewbSlice,
+  rotateVecAroundAxis,
+  snapToFaceKey,
+} from './skewbLogic';
+import {
+  MEGAMINX_CUT_RATIO,
+  MEGAMINX_EXTENDED_HEX,
+  MEGAMINX_FACE_COLORS,
+  MEGAMINX_FACE_NORMALS,
+  MEGAMINX_NEON_HEX,
+  MEGAMINX_RADIUS,
+  MegaminxPieceState,
+  createSolvedMegaminx,
+  formatMegaminxNotation,
+  getMegaminxPieceDefs,
+  isPieceInMegaminxSlice,
+  snapToMegaminxFace,
+} from './megaminxLogic';
+import {
+  buildPolyhedronGeometry,
+  buildPolygonStickerGeometry,
+  clipPolyhedronByPlane,
+  computePolyhedronCentroid,
+  createBoxPolyhedron,
+} from './polyGeometry';
+import {
+  SPHERE_INNER_RADIUS,
+  SPHERE_OUTER_RADIUS,
+  SPHERE_STICKER_THICKNESS,
+  buildSphericalPatchGeometry,
+  getSphereCellBounds,
+} from './sphereGeometry';
+import { HintArrowVisual } from './hintVisual';
+import {
   CoreMaterialSet,
   buildCubeCore,
   buildPyraminxCore,
@@ -55,13 +95,16 @@ import {
   CubeMove,
   CubeSize,
   Direction,
+  ExtendedStickerColor,
   FaceKey,
   GamePhase,
+  MegaminxMove,
   PuzzleMove,
   PuzzleShape,
   PyraminxAxis,
   PyraminxLayer,
   PyraminxMove,
+  SkewbMove,
 } from './types';
 import { DEFAULT_THEME_ID, SceneTheme, ThemeId, getThemeById } from './themes';
 import { CubeSkin, DEFAULT_SKIN_ID, SkinId, SkinTextureKind, getSkinById } from './skins';
@@ -110,7 +153,41 @@ interface ActivePyrRotation {
   pieces: THREE.Group[];
 }
 
-type ActiveRotation = ActiveCubeRotation | ActivePyrRotation;
+interface ActiveSkewbRotation {
+  kind: 'skewb';
+  axisIndex: number;
+  dir: Direction;
+  notation: string;
+  startAngle: number;
+  targetAngle: number;
+  duration: number;
+  elapsed: number;
+  commit: boolean;
+  silent: boolean;
+  source: MoveSource;
+  pieces: THREE.Group[];
+}
+
+interface ActiveMegaminxRotation {
+  kind: 'megaminx';
+  faceIndex: number;
+  dir: Direction;
+  notation: string;
+  startAngle: number;
+  targetAngle: number;
+  duration: number;
+  elapsed: number;
+  commit: boolean;
+  silent: boolean;
+  source: MoveSource;
+  pieces: THREE.Group[];
+}
+
+type ActiveRotation =
+  | ActiveCubeRotation
+  | ActivePyrRotation
+  | ActiveSkewbRotation
+  | ActiveMegaminxRotation;
 
 interface DragStateCube {
   kind: 'cube';
@@ -153,7 +230,45 @@ interface DragStatePyr {
   isTouch: boolean;
 }
 
-type DragState = DragStateCube | DragStatePyr;
+interface DragStateSkewb {
+  kind: 'skewb';
+  pointerId: number;
+  pieceGroup: THREE.Group;
+  pieceState: SkewbPieceState;
+  hitNormal: THREE.Vector3;
+  hitPoint: THREE.Vector3;
+  startX: number;
+  startY: number;
+  lockedAxisIndex: number | null;
+  screenTangent: THREE.Vector2;
+  dragAngle: number;
+  lastTickAngle: number;
+  lastMoveMs: number;
+  crossedThreshold: boolean;
+  pivotPieces: THREE.Group[];
+  isTouch: boolean;
+}
+
+interface DragStateMegaminx {
+  kind: 'megaminx';
+  pointerId: number;
+  pieceGroup: THREE.Group;
+  pieceState: MegaminxPieceState;
+  hitNormal: THREE.Vector3;
+  hitPoint: THREE.Vector3;
+  startX: number;
+  startY: number;
+  lockedFaceIndex: number | null;
+  screenTangent: THREE.Vector2;
+  dragAngle: number;
+  lastTickAngle: number;
+  lastMoveMs: number;
+  crossedThreshold: boolean;
+  pivotPieces: THREE.Group[];
+  isTouch: boolean;
+}
+
+type DragState = DragStateCube | DragStatePyr | DragStateSkewb | DragStateMegaminx;
 
 // Reusable scratch math objects (zero allocations inside render loop)
 const _vec3A = new THREE.Vector3();
@@ -170,6 +285,8 @@ const _axisZ = new THREE.Vector3(0, 0, 1);
 const DEFAULT_CAMERA_POS = new THREE.Vector3(7.1, 5.1, 8.1);
 const TITLE_CAMERA_POS = new THREE.Vector3(7.5, 4.9, 8.4);
 const PYR_CAMERA_POS = new THREE.Vector3(6.8, 3.6, 8.2);
+const SPHERE_CAMERA_POS = new THREE.Vector3(6.9, 4.5, 7.9);
+const MEGA_CAMERA_POS = new THREE.Vector3(7.9, 5.1, 9.1);
 const TOTAL_CUBE_SPAN = 3.0;
 const CONFETTI_COUNT = 84;
 const CONFETTI_PALETTE = [
@@ -203,6 +320,39 @@ function getAxisVector(axis: Axis): THREE.Vector3 {
 function getPyrAxisVector(axis: PyraminxAxis, out: THREE.Vector3): THREE.Vector3 {
   const [x, y, z] = PYR_VERTEX_DIRS[PYR_AXIS_INDEX[axis]];
   return out.set(x, y, z);
+}
+
+function getSkewbAxisVector(axisIndex: number, out: THREE.Vector3): THREE.Vector3 {
+  const [x, y, z] = SKEWB_CORNER_DIRS[axisIndex];
+  return out.set(x, y, z);
+}
+
+function getMegaminxAxisVector(faceIndex: number, out: THREE.Vector3): THREE.Vector3 {
+  const [x, y, z] = MEGAMINX_FACE_NORMALS[faceIndex];
+  return out.set(x, y, z);
+}
+
+function getBaseCameraPos(shape: PuzzleShape, phase: GamePhase): THREE.Vector3 {
+  if (shape === 'pyraminx') return PYR_CAMERA_POS;
+  if (shape === 'megaminx') return MEGA_CAMERA_POS;
+  if (shape === 'sphere') return SPHERE_CAMERA_POS;
+  return phase === 'title' ? TITLE_CAMERA_POS : DEFAULT_CAMERA_POS;
+}
+
+function deriveExtendedColor(baseHex: string, skinId: SkinId): string {
+  const col = new THREE.Color(baseHex);
+  if (skinId === 'pastel') {
+    col.lerp(new THREE.Color('#f4f1ea'), 0.42);
+  } else if (skinId === 'carbon') {
+    col.multiplyScalar(0.72);
+  } else if (skinId === 'metallic') {
+    col.lerp(new THREE.Color('#7f8ea3'), 0.25);
+  } else if (skinId === 'glass') {
+    col.multiplyScalar(0.92);
+  } else if (skinId === 'wood') {
+    col.lerp(new THREE.Color('#c8a882'), 0.14);
+  }
+  return `#${col.getHexString()}`;
 }
 
 function createContactShadowTexture(size = 256): THREE.CanvasTexture {
@@ -338,8 +488,9 @@ export class CubeRenderer {
   private hitMeshes: THREE.Object3D[] = [];
   private glassEnvRT: THREE.WebGLRenderTarget;
   private coreGroup: THREE.Group | null = null;
+  private innerCoreMesh: THREE.Mesh | null = null;
   private pedestalGroup: THREE.Group;
-  private hintRing: THREE.Mesh;
+  private hintVisual: HintArrowVisual;
 
   // Shared disposable high-res PBR texture sets
   private polymerPbr: PbrTextureSet;
@@ -386,7 +537,6 @@ export class CubeRenderer {
   private activeRot: ActiveRotation | null = null;
   private drag: DragState | null = null;
   private touchPinch = new TouchPinchTracker();
-  private hintHighlightTimer = 0;
   private victoryBounceTime = 0;
   private cameraTargetPos: THREE.Vector3 | null = null;
   private targetOffset = new THREE.Vector3(0, -0.35, 0);
@@ -690,7 +840,7 @@ export class CubeRenderer {
 
     this.coreMaterials = createCoreMaterials(this.coreMetalPbr);
 
-    for (const [key, hex] of Object.entries(STICKER_HEX)) {
+    for (const [key, hex] of Object.entries(MEGAMINX_EXTENDED_HEX)) {
       const mat = new THREE.MeshPhysicalMaterial({
         color: new THREE.Color(hex),
         roughness: key === 'white' ? 0.68 : 0.62,
@@ -719,18 +869,9 @@ export class CubeRenderer {
     this.pivotGroup = new THREE.Group();
     this.puzzleContent.add(this.pivotGroup);
 
-    // Hint ring
-    const hintGeo = new THREE.RingGeometry(2.15, 2.26, 48);
-    const hintMat = new THREE.MeshBasicMaterial({
-      color: 0x2563eb,
-      side: THREE.DoubleSide,
-      transparent: true,
-      opacity: 0,
-      depthWrite: false,
-    });
-    this.hintRing = new THREE.Mesh(hintGeo, hintMat);
-    this.hintRing.visible = false;
-    this.puzzleContent.add(this.hintRing);
+    // Upgraded 3D glowing directional hint arrow indicator
+    this.hintVisual = new HintArrowVisual();
+    this.puzzleContent.add(this.hintVisual.group);
 
     // Confetti pool
     const confettiGeo = new THREE.BoxGeometry(0.13, 0.022, 0.085);
@@ -881,6 +1022,8 @@ export class CubeRenderer {
       this.scene.environmentIntensity = 0.62;
     } else if (this.activeSkinId === 'carbon') {
       this.scene.environmentIntensity = 0.48;
+    } else if (this.activeSkinId === 'neon') {
+      this.scene.environmentIntensity = 0.36;
     } else {
       this.scene.environmentIntensity = 0.4;
     }
@@ -891,6 +1034,7 @@ export class CubeRenderer {
     this.activeSkinId = skin.id;
     const isGlass = skin.id === 'glass';
     const isWood = skin.id === 'wood';
+    const isNeon = skin.id === 'neon';
     this.glassUniform.value = isGlass ? 1.0 : 0.0;
     this.refreshEnvironmentIntensity();
 
@@ -928,6 +1072,8 @@ export class CubeRenderer {
     this.bodyMaterial.side = THREE.FrontSide;
     this.bodyMaterial.blending = THREE.NormalBlending;
     this.bodyMaterial.color.set(skin.bodyHex);
+    this.bodyMaterial.emissive.set(skin.bodyEmissive ?? '#000000');
+    this.bodyMaterial.emissiveIntensity = skin.bodyEmissiveIntensity ?? 0;
     this.bodyMaterial.roughness = isWood ? 1.0 : isGlass ? skin.bodyRoughness : skin.bodyRoughness;
     this.bodyMaterial.metalness = isGlass ? 0.0 : skin.bodyMetalness;
     this.bodyMaterial.map = bodyAlbedoMap;
@@ -942,8 +1088,8 @@ export class CubeRenderer {
     this.bodyMaterial.transparent = bodyTrans;
     this.bodyMaterial.opacity = isGlass && !GLASS_USE_TRANSMISSION ? (skin.bodyOpacity ?? 0.09) : 1.0;
     this.bodyMaterial.depthWrite = !bodyTrans;
-    this.bodyMaterial.clearcoat = isGlass ? 1.0 : isWood ? 0.06 : skin.bodyTexture === 'carbon' ? 0.14 : 0.0;
-    this.bodyMaterial.clearcoatRoughness = isGlass ? 0.03 : isWood ? 0.56 : skin.bodyTexture === 'carbon' ? 0.38 : 0.1;
+    this.bodyMaterial.clearcoat = isGlass ? 1.0 : isWood ? 0.06 : isNeon ? 0.55 : skin.bodyTexture === 'carbon' ? 0.14 : 0.0;
+    this.bodyMaterial.clearcoatRoughness = isGlass ? 0.03 : isWood ? 0.56 : isNeon ? 0.18 : skin.bodyTexture === 'carbon' ? 0.38 : 0.1;
     this.bodyMaterial.iridescence = 0.0;
     this.bodyMaterial.envMapIntensity = isGlass ? 0.72 : isWood ? 0.22 : 0.78;
     if (bodyNeedsUpdate) this.bodyMaterial.needsUpdate = true;
@@ -994,8 +1140,17 @@ export class CubeRenderer {
           : 0.18;
 
     for (const [key, mat] of Object.entries(this.stickerMaterials)) {
-      const hex = skin.colors[key as keyof typeof skin.colors];
-      if (!hex) continue;
+      const extKey = key as ExtendedStickerColor;
+      const neonEntry = isNeon ? MEGAMINX_NEON_HEX[extKey] : null;
+      const baseSkinHex = skin.colors[key as keyof typeof skin.colors];
+      const hex = neonEntry
+        ? neonEntry.color
+        : baseSkinHex ?? deriveExtendedColor(MEGAMINX_EXTENDED_HEX[extKey], skin.id);
+      const emissiveHex = neonEntry
+        ? neonEntry.emissive
+        : skin.stickerEmissive?.[key as keyof typeof skin.stickerEmissive] ?? '#000000';
+      const emissiveInt = isNeon ? (skin.stickerEmissiveIntensity ?? 0.92) : 0;
+
       const tileAlbedoMap = isGlass
         ? null
         : isWood
@@ -1012,6 +1167,8 @@ export class CubeRenderer {
         mat.aoMap !== stickerAoMap ||
         mat.transparent !== stickerTrans;
       mat.color.set(hex);
+      mat.emissive.set(emissiveHex);
+      mat.emissiveIntensity = emissiveInt;
       mat.roughness = isWood ? 1.0 : key === 'white' ? skin.stickerWhiteRoughness : skin.stickerRoughness;
       mat.metalness = skin.stickerMetalness;
       mat.clearcoat = skin.stickerClearcoat;
@@ -1034,13 +1191,15 @@ export class CubeRenderer {
       if (needsUpdate) mat.needsUpdate = true;
     }
 
-    // Apply sticker visual scale (slightly tucked inside shell on glass; thin flush wood inlay on wood)
+    // Apply sticker visual scale (curved/polyhedral shapes stay flush at 1.0)
     const s = skin.stickerScale;
     const zScale = isWood ? 0.36 : 1.0;
     for (const mesh of this.stickerMeshes) {
       if (this.shape === 'pyraminx') {
         const pyrScale = skin.id === 'stickerless' ? 1.18 : isGlass ? 0.86 : isWood ? 1.04 : 1.0;
         mesh.scale.set(pyrScale, pyrScale, pyrScale);
+      } else if (this.shape === 'sphere' || this.shape === 'skewb' || this.shape === 'megaminx') {
+        mesh.scale.set(1, 1, 1);
       } else {
         mesh.scale.set(s, s, zScale);
       }
@@ -1078,6 +1237,15 @@ export class CubeRenderer {
       this.coreGroup = null;
     }
 
+    if (this.innerCoreMesh) {
+      this.puzzleContent.remove(this.innerCoreMesh);
+      this.innerCoreMesh.geometry.dispose();
+      (this.innerCoreMesh.material as THREE.Material).dispose();
+      this.innerCoreMesh = null;
+    }
+
+    this.hintVisual.group.visible = false;
+
     for (const g of this.disposableGeos) g.dispose();
     this.disposableGeos = [];
     this.puzzleContent.position.set(0, 0, 0);
@@ -1092,6 +1260,12 @@ export class CubeRenderer {
 
     if (shape === 'pyraminx') {
       this.buildPyraminxPuzzle();
+    } else if (shape === 'sphere') {
+      this.buildSpherePuzzle();
+    } else if (shape === 'skewb') {
+      this.buildSkewbPuzzle();
+    } else if (shape === 'megaminx') {
+      this.buildMegaminxPuzzle();
     } else {
       this.buildGridPuzzle(shape, size);
     }
@@ -1104,12 +1278,13 @@ export class CubeRenderer {
 
   private buildGridPuzzle(shape: 'cube' | 'cuboid', size: CubeSize): void {
     const isCuboid = shape === 'cuboid';
+    const is5x5 = !isCuboid && size === 5;
     const spacing = TOTAL_CUBE_SPAN / size;
     this.halfStep = spacing * 0.5;
     const cubieSize = spacing * 0.962;
     const cornerRadius = cubieSize * 0.095;
 
-    const cubieGeo = new RoundedBoxGeometry(cubieSize, cubieSize, cubieSize, 6, cornerRadius);
+    const cubieGeo = new RoundedBoxGeometry(cubieSize, cubieSize, cubieSize, is5x5 ? 3 : 6, cornerRadius);
 
     const stickerWidth = cubieSize * 0.79;
     const stickerShape = createRoundedRectShape(stickerWidth, stickerWidth, stickerWidth * 0.14);
@@ -1119,17 +1294,17 @@ export class CubeRenderer {
       bevelEnabled: true,
       bevelThickness: cubieSize * 0.022,
       bevelSize,
-      bevelSegments: 5,
-      curveSegments: 12,
+      bevelSegments: is5x5 ? 2 : 5,
+      curveSegments: is5x5 ? 6 : 12,
     });
     stickerGeo.center();
     normalizeStickerPlanarUVs(stickerGeo, stickerWidth + bevelSize * 2);
     this.disposableGeos.push(cubieGeo, stickerGeo);
 
     // Realistic CNC helical-spring internal core (untouched; renderOrder = 0)
-    const reachXZ = isCuboid ? 1.05 : size === 2 ? 0.74 : size === 4 ? 1.1 : 1.02;
+    const reachXZ = isCuboid ? 1.05 : size === 2 ? 0.74 : size === 4 ? 1.1 : size === 5 ? 1.15 : 1.02;
     const reachY = isCuboid ? 0.64 : reachXZ;
-    const radScale = size === 2 ? 0.8 : size === 4 ? 1.08 : 1.0;
+    const radScale = size === 2 ? 0.8 : size >= 4 ? 1.08 : 1.0;
     this.coreGroup = buildCubeCore(this.coreMaterials, reachXZ, reachY, radScale);
     this.puzzleContent.add(this.coreGroup);
 
@@ -1257,6 +1432,263 @@ export class CubeRenderer {
     }
   }
 
+  private buildSpherePuzzle(): void {
+    const spacing = TOTAL_CUBE_SPAN / 3;
+    this.halfStep = spacing * 0.5;
+
+    // Glossy dark inner sphere core keeps seams rich & solid
+    const coreGeo = new THREE.SphereGeometry(SPHERE_INNER_RADIUS - 0.015, 32, 24);
+    const coreMat = new THREE.MeshStandardMaterial({
+      color: 0x10141d,
+      roughness: 0.42,
+      metalness: 0.55,
+      envMapIntensity: 0.4,
+    });
+    this.innerCoreMesh = new THREE.Mesh(coreGeo, coreMat);
+    this.innerCoreMesh.renderOrder = 0;
+    this.puzzleContent.add(this.innerCoreMesh);
+
+    const solved = createSolvedGridPuzzle('sphere', 3);
+    let pieceIdx = 0;
+    let stickerIdx = 0;
+
+    for (const cubieData of solved.cubies) {
+      pieceIdx++;
+      const group = new THREE.Group();
+      group.position.set(
+        cubieData.x * this.halfStep,
+        cubieData.y * this.halfStep,
+        cubieData.z * this.halfStep,
+      );
+      group.userData.cubieId = cubieData.id;
+      const offset = group.position.clone().negate();
+
+      for (const [faceKey, colorName] of Object.entries(cubieData.stickers) as [FaceKey, string][]) {
+        stickerIdx++;
+        // Outer curved body wedge for this face cell
+        const [bu0, bu1, bv0, bv1] = getSphereCellBounds(
+          cubieData.x,
+          cubieData.y,
+          cubieData.z,
+          faceKey,
+          0.955,
+        );
+        const bodyGeo = buildSphericalPatchGeometry(
+          faceKey,
+          bu0,
+          bu1,
+          bv0,
+          bv1,
+          SPHERE_INNER_RADIUS,
+          SPHERE_OUTER_RADIUS,
+          8,
+        );
+        bodyGeo.translate(offset.x, offset.y, offset.z);
+        const bodyWoodGeo = createWoodUvVariantGeometry(bodyGeo, pieceIdx * 17 + stickerIdx * 5, 0.5);
+        this.disposableGeos.push(bodyGeo, bodyWoodGeo);
+
+        const bodyMesh = new THREE.Mesh(bodyGeo, this.bodyMaterial);
+        bodyMesh.castShadow = !this.isSoftwareGl;
+        bodyMesh.receiveShadow = !this.isSoftwareGl;
+        bodyMesh.renderOrder = 2;
+        bodyMesh.userData.pieceGroup = group;
+        bodyMesh.userData.baseGeo = bodyGeo;
+        bodyMesh.userData.woodGeo = bodyWoodGeo;
+        group.add(bodyMesh);
+        this.bodyMeshes.push(bodyMesh);
+        this.hitMeshes.push(bodyMesh);
+
+        // Raised curved spherical sticker patch
+        const [su0, su1, sv0, sv1] = getSphereCellBounds(
+          cubieData.x,
+          cubieData.y,
+          cubieData.z,
+          faceKey,
+          0.79,
+        );
+        const stGeo = buildSphericalPatchGeometry(
+          faceKey,
+          su0,
+          su1,
+          sv0,
+          sv1,
+          SPHERE_OUTER_RADIUS - 0.004,
+          SPHERE_OUTER_RADIUS + SPHERE_STICKER_THICKNESS,
+          8,
+        );
+        stGeo.translate(offset.x, offset.y, offset.z);
+        const stWoodGeo = createWoodUvVariantGeometry(stGeo, pieceIdx * 31 + stickerIdx * 11, 0.58);
+        this.disposableGeos.push(stGeo, stWoodGeo);
+
+        const sticker = new THREE.Mesh(stGeo, this.stickerMaterials[colorName]);
+        sticker.renderOrder = 1;
+        sticker.userData.pieceGroup = group;
+        sticker.userData.baseGeo = stGeo;
+        sticker.userData.woodGeo = stWoodGeo;
+        group.add(sticker);
+        this.stickerMeshes.push(sticker);
+        this.hitMeshes.push(sticker);
+      }
+
+      this.puzzleContent.add(group);
+      this.pieceGroups.push(group);
+    }
+  }
+
+  private buildSkewbPuzzle(): void {
+    const defs = getSkewbPieceDefs();
+    const solved = createSolvedSkewb();
+    const outerBox = createBoxPolyhedron(1.38, true);
+
+    this.coreGroup = buildCubeCore(this.coreMaterials, 0.84, 0.84, 0.82);
+    this.puzzleContent.add(this.coreGroup);
+
+    const cutVecs = SKEWB_CUT_NORMALS.map((n) => new THREE.Vector3(n[0], n[1], n[2]));
+    let stickerIdx = 0;
+
+    for (let i = 0; i < defs.length; i++) {
+      const def = defs[i];
+      const state = solved.pieces[i];
+      let faces = outerBox;
+      for (let k = 0; k < 4; k++) {
+        // Keep dot(p, cutNormal * planeSign) >= 0  <=>  dot(p, -cutNormal * planeSign) <= 0
+        const n = cutVecs[k].clone().multiplyScalar(-def.planeSigns[k]);
+        faces = clipPolyhedronByPlane(faces, n, 0);
+      }
+      if (faces.length === 0) continue;
+
+      const center = computePolyhedronCentroid(faces);
+      const shrink = 0.968;
+      const bodyGeo = buildPolyhedronGeometry(faces, shrink, center);
+      const bodyWoodGeo = createWoodUvVariantGeometry(bodyGeo, (i + 1) * 19 + 7, 0.5);
+      this.disposableGeos.push(bodyGeo, bodyWoodGeo);
+
+      const group = new THREE.Group();
+      group.userData.skewbState = state;
+      group.userData.pieceId = def.id;
+
+      const bodyMesh = new THREE.Mesh(bodyGeo, this.bodyMaterial);
+      bodyMesh.castShadow = !this.isSoftwareGl;
+      bodyMesh.receiveShadow = !this.isSoftwareGl;
+      bodyMesh.renderOrder = 2;
+      bodyMesh.userData.pieceGroup = group;
+      bodyMesh.userData.baseGeo = bodyGeo;
+      bodyMesh.userData.woodGeo = bodyWoodGeo;
+      group.add(bodyMesh);
+      this.bodyMeshes.push(bodyMesh);
+      this.hitMeshes.push(bodyMesh);
+
+      for (const face of faces) {
+        if (typeof face.tag !== 'string') continue;
+        const fk = face.tag as FaceKey;
+        const colorName = state.stickers[fk];
+        if (!colorName) continue;
+        stickerIdx++;
+        const stGeo = buildPolygonStickerGeometry(face, shrink, center, 0.8, 0.032);
+        const stWoodGeo = createWoodUvVariantGeometry(stGeo, (i + 1) * 37 + stickerIdx * 13, 0.58);
+        this.disposableGeos.push(stGeo, stWoodGeo);
+
+        const sticker = new THREE.Mesh(stGeo, this.stickerMaterials[colorName]);
+        sticker.renderOrder = 1;
+        sticker.userData.pieceGroup = group;
+        sticker.userData.baseGeo = stGeo;
+        sticker.userData.woodGeo = stWoodGeo;
+        group.add(sticker);
+        this.stickerMeshes.push(sticker);
+        this.hitMeshes.push(sticker);
+      }
+
+      this.puzzleContent.add(group);
+      this.pieceGroups.push(group);
+    }
+  }
+
+  private buildMegaminxPuzzle(): void {
+    const defs = getMegaminxPieceDefs();
+    const solved = createSolvedMegaminx();
+    const normalVecs = MEGAMINX_FACE_NORMALS.map((n) => new THREE.Vector3(n[0], n[1], n[2]));
+
+    // Build exact outer regular dodecahedron with face index tags 0..11
+    let outerDodec = createBoxPolyhedron(3.0, false);
+    for (let f = 0; f < 12; f++) {
+      outerDodec = clipPolyhedronByPlane(outerDodec, normalVecs[f], MEGAMINX_RADIUS, f);
+    }
+
+    // Dark anodized spherical inner core visible subtly through seams
+    const coreGeo = new THREE.SphereGeometry(MEGAMINX_RADIUS * 0.72, 28, 20);
+    const coreMat = new THREE.MeshStandardMaterial({
+      color: 0x10141d,
+      roughness: 0.45,
+      metalness: 0.55,
+      envMapIntensity: 0.35,
+    });
+    this.innerCoreMesh = new THREE.Mesh(coreGeo, coreMat);
+    this.innerCoreMesh.renderOrder = 0;
+    this.puzzleContent.add(this.innerCoreMesh);
+
+    const cutD = MEGAMINX_RADIUS * MEGAMINX_CUT_RATIO;
+    let stickerIdx = 0;
+
+    for (let i = 0; i < defs.length; i++) {
+      const def = defs[i];
+      const state = solved.pieces[i];
+      let faces = outerDodec;
+
+      for (let f = 0; f < 12; f++) {
+        if (def.faces.includes(f)) {
+          // Keep dot(p, n_f) >= cutD  <=>  dot(p, -n_f) <= -cutD
+          faces = clipPolyhedronByPlane(faces, normalVecs[f].clone().negate(), -cutD);
+        } else {
+          // Keep dot(p, n_f) <= cutD
+          faces = clipPolyhedronByPlane(faces, normalVecs[f], cutD);
+        }
+      }
+      if (faces.length === 0) continue;
+
+      const center = computePolyhedronCentroid(faces);
+      const shrink = 0.96;
+      const bodyGeo = buildPolyhedronGeometry(faces, shrink, center);
+      const bodyWoodGeo = createWoodUvVariantGeometry(bodyGeo, (i + 1) * 23 + 3, 0.5);
+      this.disposableGeos.push(bodyGeo, bodyWoodGeo);
+
+      const group = new THREE.Group();
+      group.userData.megaState = state;
+      group.userData.pieceId = def.id;
+
+      const bodyMesh = new THREE.Mesh(bodyGeo, this.bodyMaterial);
+      bodyMesh.castShadow = !this.isSoftwareGl;
+      bodyMesh.receiveShadow = !this.isSoftwareGl;
+      bodyMesh.renderOrder = 2;
+      bodyMesh.userData.pieceGroup = group;
+      bodyMesh.userData.baseGeo = bodyGeo;
+      bodyMesh.userData.woodGeo = bodyWoodGeo;
+      group.add(bodyMesh);
+      this.bodyMeshes.push(bodyMesh);
+      this.hitMeshes.push(bodyMesh);
+
+      for (const face of faces) {
+        if (typeof face.tag !== 'number') continue;
+        const colorName = MEGAMINX_FACE_COLORS[face.tag];
+        stickerIdx++;
+        const stGeo = buildPolygonStickerGeometry(face, shrink, center, 0.78, 0.03);
+        const stWoodGeo = createWoodUvVariantGeometry(stGeo, (i + 1) * 41 + stickerIdx * 9, 0.58);
+        this.disposableGeos.push(stGeo, stWoodGeo);
+
+        const sticker = new THREE.Mesh(stGeo, this.stickerMaterials[colorName]);
+        sticker.renderOrder = 1;
+        sticker.userData.pieceGroup = group;
+        sticker.userData.baseGeo = stGeo;
+        sticker.userData.woodGeo = stWoodGeo;
+        group.add(sticker);
+        this.stickerMeshes.push(sticker);
+        this.hitMeshes.push(sticker);
+      }
+
+      this.puzzleContent.add(group);
+      this.pieceGroups.push(group);
+    }
+  }
+
   public setPhase(phase: GamePhase): void {
     const prev = this.phase;
     this.phase = phase;
@@ -1264,7 +1696,7 @@ export class CubeRenderer {
 
     if (phase === 'title') {
       this.targetOffset.set(0, -0.35, 0);
-      const pos = (this.shape === 'pyraminx' ? PYR_CAMERA_POS : TITLE_CAMERA_POS).clone();
+      const pos = getBaseCameraPos(this.shape, 'title').clone();
       if (this.camera.aspect < 1) {
         pos.multiplyScalar(Math.min(1.75, 1.02 / this.camera.aspect));
       }
@@ -1273,7 +1705,7 @@ export class CubeRenderer {
     } else if (prev === 'title' && phase === 'playing') {
       this.targetOffset.set(0, 0, 0);
       this.cubeRoot.rotation.set(0, 0, 0);
-      const pos = (this.shape === 'pyraminx' ? PYR_CAMERA_POS : DEFAULT_CAMERA_POS).clone();
+      const pos = getBaseCameraPos(this.shape, 'playing').clone();
       if (this.camera.aspect < 1) {
         pos.multiplyScalar(Math.min(1.75, 1.02 / this.camera.aspect));
       }
@@ -1286,13 +1718,7 @@ export class CubeRenderer {
   }
 
   public resetCamera(): void {
-    const base =
-      this.shape === 'pyraminx'
-        ? PYR_CAMERA_POS
-        : this.phase === 'title'
-          ? TITLE_CAMERA_POS
-          : DEFAULT_CAMERA_POS;
-    const pos = base.clone();
+    const pos = getBaseCameraPos(this.shape, this.phase).clone();
     if (this.camera.aspect < 1) {
       pos.multiplyScalar(Math.min(1.75, 1.02 / this.camera.aspect));
     }
@@ -1328,32 +1754,50 @@ export class CubeRenderer {
   }
 
   public highlightLayer(move: PuzzleMove): void {
-    const mat = this.hintRing.material as THREE.MeshBasicMaterial;
-    mat.opacity = 0.85;
-    this.hintRing.visible = true;
-    this.hintRing.position.set(0, 0, 0);
-    this.hintRing.rotation.set(0, 0, 0);
-
     if (move.kind === 'pyraminx') {
-      const axisVec = getPyrAxisVector(move.axis, _vec3A);
-      this.hintRing.quaternion.setFromUnitVectors(_axisZ, axisVec);
-      this.hintRing.position.copy(axisVec).multiplyScalar(move.layer === 'tip' ? 1.45 : 0.35);
-      const scale = move.layer === 'tip' ? 0.42 : 0.82;
-      this.hintRing.scale.set(scale, scale, 1);
+      const axisVec = getPyrAxisVector(move.axis, _vec3A).clone();
+      const pos = axisVec.clone().multiplyScalar(move.layer === 'tip' ? 1.48 : 0.36);
+      this.hintVisual.show({
+        axisDir: axisVec,
+        position: pos,
+        radius: move.layer === 'tip' ? 0.94 : 1.84,
+        dir: move.dir,
+      });
+    } else if (move.kind === 'skewb') {
+      const axisVec = getSkewbAxisVector(move.axisIndex, _vec3A).clone();
+      const pos = axisVec.clone().multiplyScalar(0.42);
+      this.hintVisual.show({
+        axisDir: axisVec,
+        position: pos,
+        radius: 2.12,
+        dir: move.dir,
+      });
+    } else if (move.kind === 'megaminx') {
+      const axisVec = getMegaminxAxisVector(move.faceIndex, _vec3A).clone();
+      const pos = axisVec.clone().multiplyScalar(MEGAMINX_RADIUS * 0.88);
+      this.hintVisual.show({
+        axisDir: axisVec,
+        position: pos,
+        radius: 1.66,
+        dir: move.dir,
+      });
     } else {
-      this.hintRing.scale.set(1, 1, 1);
-      const offset = move.layer * this.halfStep;
-      if (move.axis === 'x') {
-        this.hintRing.rotation.y = Math.PI / 2;
-        this.hintRing.position.x = offset;
-      } else if (move.axis === 'y') {
-        this.hintRing.rotation.x = Math.PI / 2;
-        this.hintRing.position.y = offset;
-      } else {
-        this.hintRing.position.z = offset;
-      }
+      const axisVec = getAxisVector(move.axis).clone();
+      const pos = axisVec.clone().multiplyScalar(move.layer * this.halfStep);
+      const radius =
+        this.shape === 'sphere'
+          ? 1.92
+          : this.shape === 'cuboid' && move.axis === 'y'
+            ? 2.28
+            : 2.2;
+      this.hintVisual.show({
+        axisDir: axisVec,
+        position: pos,
+        radius,
+        dir: move.dir,
+        halfTurn: move.quarterTurns === 2,
+      });
     }
-    this.hintHighlightTimer = 0.55;
     this.requestRender();
   }
 
@@ -1406,6 +1850,20 @@ export class CubeRenderer {
     });
   }
 
+  private getSkewbSlicePieces(axisIndex: number): THREE.Group[] {
+    return this.pieceGroups.filter((g) => {
+      const st = g.userData.skewbState as SkewbPieceState | undefined;
+      return st ? isPieceInSkewbSlice(st, axisIndex) : false;
+    });
+  }
+
+  private getMegaminxSlicePieces(faceIndex: number): THREE.Group[] {
+    return this.pieceGroups.filter((g) => {
+      const st = g.userData.megaState as MegaminxPieceState | undefined;
+      return st ? isPieceInMegaminxSlice(st, faceIndex) : false;
+    });
+  }
+
   private startNextMoveIfIdle(): void {
     if (this.activeRot || this.drag || this.moveQueue.length === 0) return;
     const item = this.moveQueue.shift()!;
@@ -1424,6 +1882,48 @@ export class CubeRenderer {
         notation: move.notation ?? formatPyraminxNotation(move),
         startAngle: 0,
         targetAngle: move.dir * ((2 * Math.PI) / 3),
+        duration,
+        elapsed: 0,
+        commit: true,
+        silent,
+        source,
+        pieces,
+      };
+      if (!silent) this.callbacks.onMoveStart?.(duration, source);
+      return;
+    }
+
+    if (move.kind === 'skewb') {
+      const pieces = this.getSkewbSlicePieces(move.axisIndex);
+      for (const p of pieces) this.pivotGroup.attach(p);
+      this.activeRot = {
+        kind: 'skewb',
+        axisIndex: move.axisIndex,
+        dir: move.dir,
+        notation: move.notation ?? formatSkewbNotation(move),
+        startAngle: 0,
+        targetAngle: move.dir * ((2 * Math.PI) / 3),
+        duration,
+        elapsed: 0,
+        commit: true,
+        silent,
+        source,
+        pieces,
+      };
+      if (!silent) this.callbacks.onMoveStart?.(duration, source);
+      return;
+    }
+
+    if (move.kind === 'megaminx') {
+      const pieces = this.getMegaminxSlicePieces(move.faceIndex);
+      for (const p of pieces) this.pivotGroup.attach(p);
+      this.activeRot = {
+        kind: 'megaminx',
+        faceIndex: move.faceIndex,
+        dir: move.dir,
+        notation: move.notation ?? formatMegaminxNotation(move),
+        startAngle: 0,
+        targetAngle: move.dir * ((2 * Math.PI) / 5),
         duration,
         elapsed: 0,
         commit: true,
@@ -1496,6 +1996,82 @@ export class CubeRenderer {
             kind: 'pyraminx',
             axis: rot.axis,
             layer: rot.layer,
+            dir: rot.dir,
+            notation: rot.notation,
+          };
+          this.callbacks.onMoveCommitted(committed, rot.source);
+        } else {
+          this.callbacks.onMoveCanceled?.();
+        }
+      }
+    } else if (rot.kind === 'skewb') {
+      const axisVec = getSkewbAxisVector(rot.axisIndex, _vec3A);
+      this.pivotGroup.rotateOnAxis(axisVec, rot.targetAngle);
+      this.pivotGroup.updateMatrixWorld(true);
+
+      const axis = SKEWB_CORNER_DIRS[rot.axisIndex];
+      const angle = rot.dir * ((2 * Math.PI) / 3);
+      for (const p of rot.pieces) {
+        this.puzzleContent.attach(p);
+        if (rot.commit) {
+          const st = p.userData.skewbState as SkewbPieceState;
+          const r = rotateVecAroundAxis(st.anchor, axis, angle);
+          st.anchor = [Math.round(r[0]), Math.round(r[1]), Math.round(r[2])];
+          const nextStickers: Partial<Record<FaceKey, typeof st.stickers[FaceKey]>> = {};
+          for (const [fk, col] of Object.entries(st.stickers) as [FaceKey, typeof st.stickers[FaceKey]][]) {
+            if (!col) continue;
+            const fn: [number, number, number] = FACE_NORMALS[fk];
+            nextStickers[snapToFaceKey(rotateVecAroundAxis(fn, axis, angle))] = col;
+          }
+          st.stickers = nextStickers;
+        }
+      }
+      this.pivotGroup.rotation.set(0, 0, 0);
+
+      if (!rot.silent) {
+        if (rot.commit) {
+          const committed: SkewbMove = {
+            kind: 'skewb',
+            axisIndex: rot.axisIndex,
+            dir: rot.dir,
+            notation: rot.notation,
+          };
+          this.callbacks.onMoveCommitted(committed, rot.source);
+        } else {
+          this.callbacks.onMoveCanceled?.();
+        }
+      }
+    } else if (rot.kind === 'megaminx') {
+      const axisVec = getMegaminxAxisVector(rot.faceIndex, _vec3A);
+      this.pivotGroup.rotateOnAxis(axisVec, rot.targetAngle);
+      this.pivotGroup.updateMatrixWorld(true);
+
+      const axis = MEGAMINX_FACE_NORMALS[rot.faceIndex];
+      const angle = rot.dir * ((2 * Math.PI) / 5);
+      for (const p of rot.pieces) {
+        this.puzzleContent.attach(p);
+        if (rot.commit) {
+          const st = p.userData.megaState as MegaminxPieceState;
+          st.faces = st.faces.map((f) =>
+            snapToMegaminxFace(rotateVecAroundAxis(MEGAMINX_FACE_NORMALS[f], axis, angle)),
+          );
+          const nextStickers: Partial<Record<number, typeof st.stickers[number]>> = {};
+          for (const [fStr, col] of Object.entries(st.stickers)) {
+            if (!col) continue;
+            nextStickers[
+              snapToMegaminxFace(rotateVecAroundAxis(MEGAMINX_FACE_NORMALS[Number(fStr)], axis, angle))
+            ] = col;
+          }
+          st.stickers = nextStickers;
+        }
+      }
+      this.pivotGroup.rotation.set(0, 0, 0);
+
+      if (!rot.silent) {
+        if (rot.commit) {
+          const committed: MegaminxMove = {
+            kind: 'megaminx',
+            faceIndex: rot.faceIndex,
             dir: rot.dir,
             notation: rot.notation,
           };
@@ -1605,6 +2181,69 @@ export class CubeRenderer {
         startY: e.clientY,
         lockedAxis: null,
         lockedLayer: 'body',
+        screenTangent: new THREE.Vector2(),
+        dragAngle: 0,
+        lastTickAngle: 0,
+        lastMoveMs: performance.now(),
+        crossedThreshold: false,
+        pivotPieces: [],
+        isTouch,
+      };
+      return;
+    }
+
+    if (this.shape === 'skewb') {
+      const pieceState = pieceGroup.userData.skewbState as SkewbPieceState;
+      const ax = Math.abs(_vec3A.x);
+      const ay = Math.abs(_vec3A.y);
+      const az = Math.abs(_vec3A.z);
+      const snappedNormal = new THREE.Vector3(
+        ax >= ay && ax >= az ? Math.sign(_vec3A.x) : 0,
+        ay > ax && ay >= az ? Math.sign(_vec3A.y) : 0,
+        az > ax && az > ay ? Math.sign(_vec3A.z) : 0,
+      );
+      this.drag = {
+        kind: 'skewb',
+        pointerId: e.pointerId,
+        pieceGroup,
+        pieceState,
+        hitNormal: snappedNormal,
+        hitPoint: hit.point.clone(),
+        startX: e.clientX,
+        startY: e.clientY,
+        lockedAxisIndex: null,
+        screenTangent: new THREE.Vector2(),
+        dragAngle: 0,
+        lastTickAngle: 0,
+        lastMoveMs: performance.now(),
+        crossedThreshold: false,
+        pivotPieces: [],
+        isTouch,
+      };
+      return;
+    }
+
+    if (this.shape === 'megaminx') {
+      const pieceState = pieceGroup.userData.megaState as MegaminxPieceState;
+      let bestNormal = new THREE.Vector3(...MEGAMINX_FACE_NORMALS[0]);
+      let bestDot = -Infinity;
+      for (const fn of MEGAMINX_FACE_NORMALS) {
+        const d = _vec3A.x * fn[0] + _vec3A.y * fn[1] + _vec3A.z * fn[2];
+        if (d > bestDot) {
+          bestDot = d;
+          bestNormal.set(fn[0], fn[1], fn[2]);
+        }
+      }
+      this.drag = {
+        kind: 'megaminx',
+        pointerId: e.pointerId,
+        pieceGroup,
+        pieceState,
+        hitNormal: bestNormal,
+        hitPoint: hit.point.clone(),
+        startX: e.clientX,
+        startY: e.clientY,
+        lockedFaceIndex: null,
         screenTangent: new THREE.Vector2(),
         dragAngle: 0,
         lastTickAngle: 0,
@@ -1764,6 +2403,149 @@ export class CubeRenderer {
       return;
     }
 
+    if (this.drag.kind === 'skewb') {
+      const d = this.drag;
+      if (d.lockedAxisIndex === null) {
+        if (dist < dragLockThreshold) return;
+        const candidates: number[] = [];
+        for (let i = 0; i < 8; i++) {
+          if (isPieceInSkewbSlice(d.pieceState, i)) candidates.push(i);
+        }
+        if (candidates.length === 0) return;
+
+        let bestIdx = candidates[0];
+        let bestScore = -1;
+        const bestScreenDir = new THREE.Vector2(1, 0);
+
+        for (const idx of candidates) {
+          const av = getSkewbAxisVector(idx, _vec3C);
+          _vec3B.crossVectors(av, d.hitNormal);
+          if (_vec3B.lengthSq() < 1e-4) continue;
+          _vec3B.normalize();
+
+          _vec3A.copy(d.hitPoint).project(this.camera);
+          const p2 = d.hitPoint.clone().addScaledVector(_vec3B, 0.5).project(this.camera);
+          const sx = ((p2.x - _vec3A.x) * rect.width) / 2;
+          const sy = (-(p2.y - _vec3A.y) * rect.height) / 2;
+          const sLen = Math.hypot(sx, sy);
+          if (sLen < 1e-4) continue;
+          const ux = sx / sLen;
+          const uy = sy / sLen;
+          const score = Math.abs(dx * ux + dy * uy);
+          if (score > bestScore) {
+            bestScore = score;
+            bestIdx = idx;
+            bestScreenDir.set(ux, uy);
+          }
+        }
+
+        d.lockedAxisIndex = bestIdx;
+        d.screenTangent.copy(bestScreenDir);
+        const slicePieces = this.getSkewbSlicePieces(bestIdx);
+        d.pivotPieces = slicePieces;
+        d.lastMoveMs = performance.now();
+        this.pivotGroup.rotation.set(0, 0, 0);
+        for (const p of slicePieces) this.pivotGroup.attach(p);
+        this.callbacks.onDragEngage?.();
+      }
+
+      const proj = dx * d.screenTangent.x + dy * d.screenTangent.y;
+      const angle = THREE.MathUtils.clamp(proj / 120, (-2 * Math.PI) / 3, (2 * Math.PI) / 3);
+      const nowMs = performance.now();
+      const dtSec = Math.max(0.008, (nowMs - d.lastMoveMs) / 1000);
+      const speed01 = Math.min(1, Math.abs(angle - d.dragAngle) / (dtSec * 6.0));
+      d.lastMoveMs = nowMs;
+      d.dragAngle = angle;
+
+      const overThreshold = Math.abs(angle) >= 0.22;
+      if (overThreshold && !d.crossedThreshold) {
+        d.crossedThreshold = true;
+        d.lastTickAngle = angle;
+        this.callbacks.onDragTick?.(speed01, true);
+      } else {
+        if (!overThreshold) d.crossedThreshold = false;
+        if (Math.abs(angle - d.lastTickAngle) >= 0.24) {
+          d.lastTickAngle = angle;
+          this.callbacks.onDragTick?.(speed01, false);
+        }
+      }
+
+      this.pivotGroup.rotation.set(0, 0, 0);
+      this.pivotGroup.rotateOnAxis(getSkewbAxisVector(d.lockedAxisIndex, _vec3A), angle);
+      this.requestRender();
+      return;
+    }
+
+    if (this.drag.kind === 'megaminx') {
+      const d = this.drag;
+      if (d.lockedFaceIndex === null) {
+        if (dist < dragLockThreshold) return;
+        const candidates = d.pieceState.faces;
+        if (candidates.length === 0) return;
+
+        let bestFace = candidates[0];
+        let bestScore = -1;
+        const bestScreenDir = new THREE.Vector2(1, 0);
+
+        for (const fIdx of candidates) {
+          const av = getMegaminxAxisVector(fIdx, _vec3C);
+          _vec3B.crossVectors(av, d.hitNormal);
+          if (_vec3B.lengthSq() < 1e-4) continue;
+          _vec3B.normalize();
+
+          _vec3A.copy(d.hitPoint).project(this.camera);
+          const p2 = d.hitPoint.clone().addScaledVector(_vec3B, 0.5).project(this.camera);
+          const sx = ((p2.x - _vec3A.x) * rect.width) / 2;
+          const sy = (-(p2.y - _vec3A.y) * rect.height) / 2;
+          const sLen = Math.hypot(sx, sy);
+          if (sLen < 1e-4) continue;
+          const ux = sx / sLen;
+          const uy = sy / sLen;
+          const score = Math.abs(dx * ux + dy * uy);
+          if (score > bestScore) {
+            bestScore = score;
+            bestFace = fIdx;
+            bestScreenDir.set(ux, uy);
+          }
+        }
+
+        d.lockedFaceIndex = bestFace;
+        d.screenTangent.copy(bestScreenDir);
+        const slicePieces = this.getMegaminxSlicePieces(bestFace);
+        d.pivotPieces = slicePieces;
+        d.lastMoveMs = performance.now();
+        this.pivotGroup.rotation.set(0, 0, 0);
+        for (const p of slicePieces) this.pivotGroup.attach(p);
+        this.callbacks.onDragEngage?.();
+      }
+
+      const proj = dx * d.screenTangent.x + dy * d.screenTangent.y;
+      const angle = THREE.MathUtils.clamp(proj / 115, (-2 * Math.PI) / 5, (2 * Math.PI) / 5);
+      const nowMs = performance.now();
+      const dtSec = Math.max(0.008, (nowMs - d.lastMoveMs) / 1000);
+      const speed01 = Math.min(1, Math.abs(angle - d.dragAngle) / (dtSec * 6.0));
+      d.lastMoveMs = nowMs;
+      d.dragAngle = angle;
+
+      const overThreshold = Math.abs(angle) >= 0.18;
+      if (overThreshold && !d.crossedThreshold) {
+        d.crossedThreshold = true;
+        d.lastTickAngle = angle;
+        this.callbacks.onDragTick?.(speed01, true);
+      } else {
+        if (!overThreshold) d.crossedThreshold = false;
+        if (Math.abs(angle - d.lastTickAngle) >= 0.22) {
+          d.lastTickAngle = angle;
+          this.callbacks.onDragTick?.(speed01, false);
+        }
+      }
+
+      this.pivotGroup.rotation.set(0, 0, 0);
+      this.pivotGroup.rotateOnAxis(getMegaminxAxisVector(d.lockedFaceIndex, _vec3A), angle);
+      this.requestRender();
+      return;
+    }
+
     const d = this.drag;
     if (!d.lockedAxis) {
       if (dist < dragLockThreshold) return;
@@ -1852,37 +2634,84 @@ export class CubeRenderer {
     this.drag = null;
     this.controls.enabled = true;
 
-    if (!d.lockedAxis) {
+    const isLocked =
+      d.kind === 'skewb'
+        ? d.lockedAxisIndex !== null
+        : d.kind === 'megaminx'
+          ? d.lockedFaceIndex !== null
+          : d.lockedAxis !== null;
+
+    if (!isLocked) {
       this.requestRender();
       return;
     }
 
-    const threshold = 0.22;
+    const threshold = d.kind === 'megaminx' ? 0.18 : 0.22;
     const commit = Math.abs(d.dragAngle) >= threshold;
     const dir: Direction = d.dragAngle >= 0 ? 1 : -1;
 
     const releaseDuration =
-      d.kind === 'pyraminx'
+      d.kind === 'cube'
         ? commit
-          ? 0.16
-          : 0.12
-        : commit
           ? d.lockedQuarterTurns === 2
             ? 0.2
             : 0.14
+          : 0.12
+        : commit
+          ? 0.16
           : 0.12;
 
     if (d.kind === 'pyraminx') {
       const targetAngle = commit ? dir * ((2 * Math.PI) / 3) : 0;
       this.activeRot = {
         kind: 'pyraminx',
-        axis: d.lockedAxis,
+        axis: d.lockedAxis!,
         layer: d.lockedLayer,
         dir,
         notation: formatPyraminxNotation({
           kind: 'pyraminx',
-          axis: d.lockedAxis,
+          axis: d.lockedAxis!,
           layer: d.lockedLayer,
+          dir,
+        }),
+        startAngle: d.dragAngle,
+        targetAngle,
+        duration: releaseDuration,
+        elapsed: 0,
+        commit,
+        silent: false,
+        source: 'player',
+        pieces: d.pivotPieces,
+      };
+    } else if (d.kind === 'skewb') {
+      const targetAngle = commit ? dir * ((2 * Math.PI) / 3) : 0;
+      this.activeRot = {
+        kind: 'skewb',
+        axisIndex: d.lockedAxisIndex!,
+        dir,
+        notation: formatSkewbNotation({
+          kind: 'skewb',
+          axisIndex: d.lockedAxisIndex!,
+          dir,
+        }),
+        startAngle: d.dragAngle,
+        targetAngle,
+        duration: releaseDuration,
+        elapsed: 0,
+        commit,
+        silent: false,
+        source: 'player',
+        pieces: d.pivotPieces,
+      };
+    } else if (d.kind === 'megaminx') {
+      const targetAngle = commit ? dir * ((2 * Math.PI) / 5) : 0;
+      this.activeRot = {
+        kind: 'megaminx',
+        faceIndex: d.lockedFaceIndex!,
+        dir,
+        notation: formatMegaminxNotation({
+          kind: 'megaminx',
+          faceIndex: d.lockedFaceIndex!,
           dir,
         }),
         startAngle: d.dragAngle,
@@ -1898,12 +2727,12 @@ export class CubeRenderer {
       const targetAngle = commit ? dir * (Math.PI / 2) * d.lockedQuarterTurns : 0;
       this.activeRot = {
         kind: 'cube',
-        axis: d.lockedAxis,
+        axis: d.lockedAxis!,
         layer: d.lockedLayer,
         dir,
         quarterTurns: d.lockedQuarterTurns,
         notation: formatMoveNotation(
-          { axis: d.lockedAxis, layer: d.lockedLayer, dir, quarterTurns: d.lockedQuarterTurns },
+          { axis: d.lockedAxis!, layer: d.lockedLayer, dir, quarterTurns: d.lockedQuarterTurns },
           this.size,
           this.shape,
         ),
@@ -1929,7 +2758,13 @@ export class CubeRenderer {
     const d = this.drag;
     this.drag = null;
     if (restoreControls) this.controls.enabled = true;
-    if (d.lockedAxis && d.pivotPieces.length > 0) {
+    const isLocked =
+      d.kind === 'skewb'
+        ? d.lockedAxisIndex !== null
+        : d.kind === 'megaminx'
+          ? d.lockedFaceIndex !== null
+          : d.lockedAxis !== null;
+    if (isLocked && d.pivotPieces.length > 0) {
       this.pivotGroup.rotation.set(0, 0, 0);
       for (const p of d.pivotPieces) this.puzzleContent.attach(p);
       this.requestRender();
@@ -1957,12 +2792,7 @@ export class CubeRenderer {
     this.renderer.setSize(width, height);
 
     if ((prevAspect >= 1 && nextAspect < 1) || (prevAspect < 1 && nextAspect >= 1)) {
-      const base =
-        this.shape === 'pyraminx'
-          ? PYR_CAMERA_POS
-          : this.phase === 'title'
-            ? TITLE_CAMERA_POS
-            : DEFAULT_CAMERA_POS;
+      const base = getBaseCameraPos(this.shape, this.phase);
       this.camera.position.copy(base);
       if (nextAspect < 1) {
         this.camera.position.multiplyScalar(Math.min(1.75, 1.02 / nextAspect));
@@ -2008,6 +2838,10 @@ export class CubeRenderer {
       this.pivotGroup.rotation.set(0, 0, 0);
       if (this.activeRot.kind === 'pyraminx') {
         this.pivotGroup.rotateOnAxis(getPyrAxisVector(this.activeRot.axis, _vec3A), angle);
+      } else if (this.activeRot.kind === 'skewb') {
+        this.pivotGroup.rotateOnAxis(getSkewbAxisVector(this.activeRot.axisIndex, _vec3A), angle);
+      } else if (this.activeRot.kind === 'megaminx') {
+        this.pivotGroup.rotateOnAxis(getMegaminxAxisVector(this.activeRot.faceIndex, _vec3A), angle);
       } else {
         this.pivotGroup.rotateOnAxis(getAxisVector(this.activeRot.axis), angle);
       }
@@ -2016,13 +2850,7 @@ export class CubeRenderer {
       if (this.activeRot || this.moveQueue.length > 0) keepAnimating = true;
     }
 
-    if (this.hintHighlightTimer > 0) {
-      this.hintHighlightTimer = Math.max(0, this.hintHighlightTimer - dt);
-      const mat = this.hintRing.material as THREE.MeshBasicMaterial;
-      mat.opacity = (this.hintHighlightTimer / 0.55) * 0.85;
-      if (this.hintHighlightTimer === 0) this.hintRing.visible = false;
-      else keepAnimating = true;
-    }
+    if (this.hintVisual.update(dt)) keepAnimating = true;
 
     if (this.victoryBounceTime > 0) {
       this.victoryBounceTime = Math.max(0, this.victoryBounceTime - dt);
@@ -2152,6 +2980,7 @@ export class CubeRenderer {
     this.trimMat.dispose();
     this.shadowMat.dispose();
     this.bodyMaterial.dispose();
+    this.hintVisual.dispose();
     disposeCoreMaterials(this.coreMaterials);
     Object.values(this.stickerMaterials).forEach((m) => m.dispose());
     this.confettiMesh.geometry.dispose();
