@@ -1,7 +1,19 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+
+const METAL_TEX_COLOR = '/assets/aistudio/Metal049A_1K-JPG_Color_cd7c77ce.jpg';
+const METAL_TEX_NORMAL = '/assets/aistudio/Metal049A_1K-JPG_NormalGL_ba911be8.jpg';
+const METAL_TEX_ROUGHNESS = '/assets/aistudio/Metal049A_1K-JPG_Roughness_2a515232.jpg';
+
+interface LoadedPbrSet {
+  map: THREE.Texture | null;
+  normalMap: THREE.Texture;
+  roughnessMap: THREE.Texture;
+  dispose: () => void;
+}
 import {
   FACE_NORMALS,
   STICKER_HEX,
@@ -498,6 +510,8 @@ export class CubeRenderer {
   private carbonPbr: PbrTextureSet;
   private woodPbr: WoodPbrSet;
   private brushedPbr: PbrTextureSet;
+  private realMetalPbr: LoadedPbrSet | null = null;
+  private realHdrEnvRT: THREE.WebGLRenderTarget | null = null;
   private coreMetalPbr: PbrTextureSet;
   private tileAoTex: THREE.CanvasTexture;
   private glassNormalTex: THREE.CanvasTexture;
@@ -821,6 +835,10 @@ export class CubeRenderer {
       this.renderer.transmissionResolutionScale = 0.4;
     }
 
+    // Async real PBR textures & studio HDRI (progressive upgrade with zero-flash procedural fallbacks)
+    this.loadRealMetalTextures(maxAniso);
+    this.loadStudioHdri();
+
     // Outer body material (strictly FrontSide, NormalBlending; shared across all cubies)
     this.bodyMaterial = new THREE.MeshPhysicalMaterial({
       color: 0x13161c,
@@ -1008,24 +1026,105 @@ export class CubeRenderer {
     this.requestRender();
   }
 
-  private resolvePbrSet(kind: SkinTextureKind | null): PbrTextureSet | null {
+  private loadRealMetalTextures(maxAniso: number): void {
+    const loader = new THREE.TextureLoader();
+    const configure = (tex: THREE.Texture, colorSpace: THREE.ColorSpace) => {
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.colorSpace = colorSpace;
+      tex.anisotropy = maxAniso;
+      tex.needsUpdate = true;
+      return tex;
+    };
+
+    Promise.all([
+      loader.loadAsync(METAL_TEX_COLOR),
+      loader.loadAsync(METAL_TEX_NORMAL),
+      loader.loadAsync(METAL_TEX_ROUGHNESS),
+    ])
+      .then(([colorMap, normalMap, roughnessMap]) => {
+        if (this.disposed) {
+          colorMap.dispose();
+          normalMap.dispose();
+          roughnessMap.dispose();
+          return;
+        }
+        configure(colorMap, THREE.SRGBColorSpace);
+        configure(normalMap, THREE.NoColorSpace);
+        configure(roughnessMap, THREE.NoColorSpace);
+
+        this.realMetalPbr = {
+          map: colorMap,
+          normalMap,
+          roughnessMap,
+          dispose: () => {
+            colorMap.dispose();
+            normalMap.dispose();
+            roughnessMap.dispose();
+          },
+        };
+        if (this.activeSkinId === 'metallic') {
+          this.setSkin(this.activeSkinId);
+        }
+      })
+      .catch(() => {
+        // Keep procedural brushedPbr fallback silently
+      });
+  }
+
+  private loadStudioHdri(): void {
+    const hdriPath = typeof __STUDIO_HDRI_PATH__ === 'string' ? __STUDIO_HDRI_PATH__ : '';
+    if (!hdriPath) return;
+
+    const loader = new HDRLoader();
+    loader.load(
+      hdriPath,
+      (hdrTex) => {
+        if (this.disposed) {
+          hdrTex.dispose();
+          return;
+        }
+        hdrTex.mapping = THREE.EquirectangularReflectionMapping;
+        const pmrem = new THREE.PMREMGenerator(this.renderer);
+        pmrem.compileEquirectangularShader();
+        const nextEnvRT = pmrem.fromEquirectangular(hdrTex);
+        hdrTex.dispose();
+        pmrem.dispose();
+
+        const oldEnvRT = this.envRT;
+        this.envRT = nextEnvRT;
+        this.realHdrEnvRT = nextEnvRT;
+        this.scene.environment = nextEnvRT.texture;
+        oldEnvRT.dispose();
+
+        this.setSkin(this.activeSkinId);
+      },
+      undefined,
+      () => {
+        // Keep procedural RoomEnvironment fallback silently
+      },
+    );
+  }
+
+  private resolvePbrSet(kind: SkinTextureKind | null): LoadedPbrSet | null {
     if (kind === 'grain') return this.polymerPbr;
     if (kind === 'carbon') return this.carbonPbr;
-    if (kind === 'brushed') return this.brushedPbr;
+    if (kind === 'brushed') return this.realMetalPbr ?? this.brushedPbr;
     return null;
   }
 
   private refreshEnvironmentIntensity(): void {
+    const hasHdr = this.realHdrEnvRT !== null;
     if (this.activeSkinId === 'glass') {
-      this.scene.environmentIntensity = 1.05;
+      this.scene.environmentIntensity = hasHdr ? 1.1 : 1.05;
     } else if (this.activeSkinId === 'metallic') {
-      this.scene.environmentIntensity = 0.62;
+      this.scene.environmentIntensity = hasHdr ? 1.0 : 0.78;
     } else if (this.activeSkinId === 'carbon') {
-      this.scene.environmentIntensity = 0.48;
+      this.scene.environmentIntensity = hasHdr ? 0.56 : 0.48;
     } else if (this.activeSkinId === 'neon') {
-      this.scene.environmentIntensity = 0.36;
+      this.scene.environmentIntensity = hasHdr ? 0.4 : 0.36;
     } else {
-      this.scene.environmentIntensity = 0.4;
+      this.scene.environmentIntensity = hasHdr ? 0.48 : 0.4;
     }
   }
 
@@ -1042,12 +1141,15 @@ export class CubeRenderer {
     // - Glass: single FrontSide NormalBlending shell, depthWrite: false, dedicated softbox envMap, Fresnel 0.09->0.33, clamped <= 0.85
     // - Wood: dark roasted walnut with open-pore tangent-space normalMap + satin-oiled bevel roughnessMap [0.58, 0.90]
     // - Other skins: unchanged
+    const isMetallic = skin.id === 'metallic';
+    const hasRealMetal = isMetallic && this.realMetalPbr !== null;
     const bodyPbr = isGlass || isWood ? null : this.resolvePbrSet(skin.bodyTexture);
     const bodyNormal = isGlass ? this.glassNormalTex : isWood ? this.woodPbr.normalMap : (bodyPbr?.normalMap ?? null);
     const bodyBump = null;
     const bodyRoughMap = isGlass ? null : isWood ? this.woodPbr.bodyRoughnessMap : (bodyPbr?.roughnessMap ?? null);
     const bodyAlbedoMap = isGlass ? null : isWood ? this.woodPbr.map : (bodyPbr?.map ?? null);
-    const bodyEnvMap = isGlass ? this.glassEnvRT.texture : null;
+    const studioEnvTex = this.realHdrEnvRT ? this.realHdrEnvRT.texture : this.glassEnvRT.texture;
+    const bodyEnvMap = isGlass ? studioEnvTex : isMetallic && this.realHdrEnvRT ? this.realHdrEnvRT.texture : null;
     const bodyTransmission = isGlass && GLASS_USE_TRANSMISSION ? 1.0 : 0.0;
     const bodyTrans = isGlass && !GLASS_USE_TRANSMISSION ? true : Boolean(skin.bodyTransparent && !isGlass);
     const bodyNeedsUpdate =
@@ -1065,16 +1167,18 @@ export class CubeRenderer {
         ? 0.62
         : skin.bodyTexture === 'carbon'
           ? 0.5
-          : skin.bodyTexture === 'brushed'
-            ? 0.42
-            : 0.24;
+          : hasRealMetal
+            ? 0.85
+            : skin.bodyTexture === 'brushed'
+              ? 0.42
+              : 0.24;
 
     this.bodyMaterial.side = THREE.FrontSide;
     this.bodyMaterial.blending = THREE.NormalBlending;
     this.bodyMaterial.color.set(skin.bodyHex);
     this.bodyMaterial.emissive.set(skin.bodyEmissive ?? '#000000');
     this.bodyMaterial.emissiveIntensity = skin.bodyEmissiveIntensity ?? 0;
-    this.bodyMaterial.roughness = isWood ? 1.0 : isGlass ? skin.bodyRoughness : skin.bodyRoughness;
+    this.bodyMaterial.roughness = isWood ? 1.0 : hasRealMetal ? 1.0 : isGlass ? skin.bodyRoughness : skin.bodyRoughness;
     this.bodyMaterial.metalness = isGlass ? 0.0 : skin.bodyMetalness;
     this.bodyMaterial.map = bodyAlbedoMap;
     this.bodyMaterial.normalMap = bodyNormal;
@@ -1088,10 +1192,10 @@ export class CubeRenderer {
     this.bodyMaterial.transparent = bodyTrans;
     this.bodyMaterial.opacity = isGlass && !GLASS_USE_TRANSMISSION ? (skin.bodyOpacity ?? 0.09) : 1.0;
     this.bodyMaterial.depthWrite = !bodyTrans;
-    this.bodyMaterial.clearcoat = isGlass ? 1.0 : isWood ? 0.06 : isNeon ? 0.55 : skin.bodyTexture === 'carbon' ? 0.14 : 0.0;
-    this.bodyMaterial.clearcoatRoughness = isGlass ? 0.03 : isWood ? 0.56 : isNeon ? 0.18 : skin.bodyTexture === 'carbon' ? 0.38 : 0.1;
+    this.bodyMaterial.clearcoat = isGlass ? 1.0 : isWood ? 0.06 : isNeon ? 0.55 : hasRealMetal ? 0.24 : skin.bodyTexture === 'carbon' ? 0.14 : 0.0;
+    this.bodyMaterial.clearcoatRoughness = isGlass ? 0.03 : isWood ? 0.56 : isNeon ? 0.18 : hasRealMetal ? 0.22 : skin.bodyTexture === 'carbon' ? 0.38 : 0.1;
     this.bodyMaterial.iridescence = 0.0;
-    this.bodyMaterial.envMapIntensity = isGlass ? 0.72 : isWood ? 0.22 : 0.78;
+    this.bodyMaterial.envMapIntensity = isGlass ? 0.88 : isWood ? 0.22 : isMetallic ? 1.0 : 0.78;
     if (bodyNeedsUpdate) this.bodyMaterial.needsUpdate = true;
 
     // Disable opaque shadow casting/receiving on glass shells to avoid extra cost/artifacts
@@ -1118,7 +1222,7 @@ export class CubeRenderer {
     const stickerNormal = isGlass ? null : isWood ? this.woodPbr.normalMap : (stickerPbr?.normalMap ?? null);
     const stickerBump = null;
     const stickerRoughMap = isGlass ? null : isWood ? this.woodPbr.tileRoughnessMap : (stickerPbr?.roughnessMap ?? null);
-    const stickerEnvMap = isGlass ? this.glassEnvRT.texture : null;
+    const stickerEnvMap = isGlass ? studioEnvTex : isMetallic && this.realHdrEnvRT ? this.realHdrEnvRT.texture : null;
     const stickerAoMap = this.tileAoTex;
     const stickerAoIntensity = isGlass
       ? 0.44
@@ -1135,9 +1239,11 @@ export class CubeRenderer {
       ? 0.72
       : skin.stickerTexture === 'carbon'
         ? 0.46
-        : skin.stickerTexture === 'brushed'
-          ? 0.38
-          : 0.18;
+        : hasRealMetal
+          ? 0.65
+          : skin.stickerTexture === 'brushed'
+            ? 0.38
+            : 0.18;
 
     for (const [key, mat] of Object.entries(this.stickerMaterials)) {
       const extKey = key as ExtendedStickerColor;
@@ -1169,7 +1275,7 @@ export class CubeRenderer {
       mat.color.set(hex);
       mat.emissive.set(emissiveHex);
       mat.emissiveIntensity = emissiveInt;
-      mat.roughness = isWood ? 1.0 : key === 'white' ? skin.stickerWhiteRoughness : skin.stickerRoughness;
+      mat.roughness = isWood ? 1.0 : hasRealMetal ? 1.0 : key === 'white' ? skin.stickerWhiteRoughness : skin.stickerRoughness;
       mat.metalness = skin.stickerMetalness;
       mat.clearcoat = skin.stickerClearcoat;
       mat.clearcoatRoughness = skin.stickerClearcoatRoughness;
@@ -2969,6 +3075,9 @@ export class CubeRenderer {
     this.carbonPbr.dispose();
     this.woodPbr.dispose();
     this.brushedPbr.dispose();
+    this.realMetalPbr?.dispose();
+    this.realMetalPbr = null;
+    this.realHdrEnvRT = null;
     this.coreMetalPbr.dispose();
     this.tileAoTex.dispose();
     this.glassNormalTex.dispose();

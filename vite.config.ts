@@ -4,8 +4,23 @@ import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 
+const STUDIO_HDRI_FILENAME = 'wooden_studio_08_1k.hdr';
+const STUDIO_HDRI_CANDIDATES = [
+  `public/assets/${STUDIO_HDRI_FILENAME}`,
+  `public/assets/hdri/${STUDIO_HDRI_FILENAME}`,
+  `public/assets/aistudio/${STUDIO_HDRI_FILENAME}`,
+];
+
 export default defineConfig(() => {
+  const foundHdri = STUDIO_HDRI_CANDIDATES.find((rel) =>
+    fs.existsSync(path.resolve(__dirname, rel)),
+  );
+  const studioHdriPath = foundHdri ? `/${foundHdri.replace(/^public\//, '')}` : '';
+
   return {
+    define: {
+      __STUDIO_HDRI_PATH__: JSON.stringify(studioHdriPath),
+    },
     plugins: [
       react(),
       tailwindcss(),
