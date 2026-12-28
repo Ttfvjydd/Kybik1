@@ -96,7 +96,12 @@ import {
   disposeCoreMaterials,
 } from './coreBuilder';
 import { buildPyraminxPieceBodyGeometry, buildPyraminxStickerGeometry } from './pyraminxGeometry';
-import { computeZoomDistance, TouchPinchTracker } from './touchPinch';
+import {
+  CLOSE_INSPECT_ZOOM_RATIO,
+  classifyCloseDragGesture,
+  computeZoomDistance,
+  TouchPinchTracker,
+} from './touchPinch';
 import {
   GLASS_USE_TRANSMISSION,
   attachGlassBodyShader,
@@ -104,6 +109,12 @@ import {
   createGlassDistortionNormalMap,
   createGlassSoftboxEnvMap,
 } from './opticalGlass';
+import { createGlassCubieInternalsFactory } from './glassInternals';
+import {
+  createOuterGlassRefractMaterial,
+  createOuterGlassRenderTarget,
+  resizeOuterGlassRenderTarget,
+} from './dualGlassPass';
 import {
   PbrTextureSet,
   WoodPbrSet,
@@ -306,6 +317,16 @@ const _color = new THREE.Color();
 const _axisX = new THREE.Vector3(1, 0, 0);
 const _axisY = new THREE.Vector3(0, 1, 0);
 const _axisZ = new THREE.Vector3(0, 0, 1);
+const _spherical = new THREE.Spherical();
+
+const GLASS_PLATE_PALETTE: Record<string, { color: string; atten: string; dist: number; glow: string }> = {
+  white: { color: '#f8fbff', atten: '#dceeff', dist: 3.4, glow: '#d8ecff' },
+  yellow: { color: '#ffea75', atten: '#ffc424', dist: 2.3, glow: '#e0a200' },
+  red: { color: '#ff5c72', atten: '#ff2b4a', dist: 2.1, glow: '#c8122f' },
+  orange: { color: '#ff9647', atten: '#ff6a1a', dist: 2.1, glow: '#d14d00' },
+  green: { color: '#42f598', atten: '#12c76a', dist: 2.2, glow: '#009e4b' },
+  blue: { color: '#5cb0ff', atten: '#247eff', dist: 2.2, glow: '#0d56d9' },
+};
 
 const DEFAULT_CAMERA_POS = new THREE.Vector3(7.1, 5.1, 8.1);
 const TITLE_CAMERA_POS = new THREE.Vector3(7.5, 4.9, 8.4);
@@ -511,6 +532,8 @@ export class CubeRenderer {
   private bodyMeshes: THREE.Mesh[] = [];
   private stickerMeshes: THREE.Mesh[] = [];
   private hitMeshes: THREE.Object3D[] = [];
+  private glassInternalsGroups: THREE.Group[] = [];
+  private glassInternalsDispose: (() => void) | null = null;
   private glassEnvRT: THREE.WebGLRenderTarget;
   private coreGroup: THREE.Group | null = null;
   private innerCoreMesh: THREE.Mesh | null = null;
@@ -545,8 +568,17 @@ export class CubeRenderer {
   private coreMaterials: CoreMaterialSet;
   private stickerMaterials: Record<string, THREE.MeshPhysicalMaterial> = {};
   private glassUniform = { value: 0.0 };
+  private outerGlassRefractRT: THREE.WebGLRenderTarget | null = null;
+  private outerGlassRefractMat: THREE.ShaderMaterial | null = null;
+  private useDualGlassPass = false;
   private disposableGeos: THREE.BufferGeometry[] = [];
   private activeSkinId: SkinId = DEFAULT_SKIN_ID;
+  private activeThemeId: ThemeId = DEFAULT_THEME_ID;
+  private panoramaCache = new Map<ThemeId, THREE.Texture>();
+  private panoramaLoading = new Set<ThemeId>();
+  private panoramaMissing = new Set<ThemeId>();
+  private panoramaHdrLoader = new HDRLoader();
+  private panoramaTexLoader = new THREE.TextureLoader();
 
   // Confetti instanced celebration pool
   private confettiMesh: THREE.InstancedMesh;
@@ -565,6 +597,16 @@ export class CubeRenderer {
   private moveQueue: Array<{ move: PuzzleMove; duration: number; silent: boolean; source: MoveSource }> = [];
   private activeRot: ActiveRotation | null = null;
   private drag: DragState | null = null;
+  private closeDrag: {
+    pointerId: number;
+    mode: 'pending' | 'orbit';
+    startX: number;
+    startY: number;
+    lastX: number;
+    lastY: number;
+    startMs: number;
+    isTouch: boolean;
+  } | null = null;
   private touchPinch = new TouchPinchTracker();
   private victoryBounceTime = 0;
   private cameraTargetPos: THREE.Vector3 | null = null;
@@ -590,13 +632,13 @@ export class CubeRenderer {
     const height = Math.max(container.clientHeight, 1);
 
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
+      antialias: true,
       powerPreference: 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 0.98;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 3));
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.setSize(width, height);
@@ -644,8 +686,8 @@ export class CubeRenderer {
       this.requestRender();
     });
 
-    // Atmospheric Studio Cyclorama Dome Shader (unique visual personality per theme, single draw call)
-    const skyGeo = new THREE.SphereGeometry(55, 32, 20);
+    // 360° Equirectangular Panorama Dome Shader (with graceful cyclorama gradient fallback)
+    const skyGeo = new THREE.SphereGeometry(55, 48, 28);
     this.skyMat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
@@ -654,7 +696,13 @@ export class CubeRenderer {
         midColor: { value: new THREE.Color(initialTheme.midHex) },
         bottomColor: { value: new THREE.Color(initialTheme.bottomHex) },
         accentColor: { value: new THREE.Color(initialTheme.accentHex) },
-        skyStyle: { value: initialTheme.skyStyle },
+        uEnvTex: { value: null },
+        uHasEnvTex: { value: 0.0 },
+        uIsHdr: { value: initialTheme.isHdr ? 1.0 : 0.0 },
+        uEnvExposure: { value: initialTheme.panoramaExposure },
+        uEnvBlur: { value: initialTheme.panoramaBlur },
+        uEnvDim: { value: initialTheme.panoramaDim },
+        uEnvYaw: { value: initialTheme.panoramaYaw },
       },
       vertexShader: `
         varying vec3 vDir;
@@ -669,7 +717,13 @@ export class CubeRenderer {
         uniform vec3 midColor;
         uniform vec3 bottomColor;
         uniform vec3 accentColor;
-        uniform float skyStyle;
+        uniform sampler2D uEnvTex;
+        uniform float uHasEnvTex;
+        uniform float uIsHdr;
+        uniform float uEnvExposure;
+        uniform float uEnvBlur;
+        uniform float uEnvDim;
+        uniform float uEnvYaw;
         varying vec3 vDir;
 
         float hash21(vec2 p) {
@@ -678,104 +732,54 @@ export class CubeRenderer {
           return fract(p.x * p.y);
         }
 
-        float vnoise(vec2 p) {
-          vec2 i = floor(p);
-          vec2 f = fract(p);
-          vec2 u = f * f * (3.0 - 2.0 * f);
-          return mix(
-            mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
-            mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x),
-            u.y
-          );
+        vec3 decodeSample(vec3 raw) {
+          if (uIsHdr > 0.5) return max(raw, vec3(0.0));
+          // ShaderMaterial does not auto-decode sRGB on custom sampler2D fetches
+          return pow(max(raw, vec3(0.0)), vec3(2.2));
         }
 
-        float fbm(vec2 p) {
-          float v = 0.0;
-          float a = 0.5;
-          for (int i = 0; i < 3; i++) {
-            v += a * vnoise(p);
-            p = p * 2.07 + vec2(3.1, 1.7);
-            a *= 0.5;
+        vec3 sampleEnv(vec2 uv) {
+          vec2 wrappedUv = vec2(fract(uv.x), clamp(uv.y, 0.002, 0.998));
+          if (uEnvBlur <= 0.0001) {
+            return decodeSample(texture2D(uEnvTex, wrappedUv).rgb);
           }
-          return v;
+          float lat = (wrappedUv.y - 0.5) * 3.14159265;
+          float cosLat = max(cos(lat), 0.35);
+          float rx = uEnvBlur / cosLat;
+          float ry = uEnvBlur * 2.0;
+
+          vec3 sum = decodeSample(texture2D(uEnvTex, wrappedUv).rgb) * 0.24;
+          sum += decodeSample(texture2D(uEnvTex, vec2(fract(wrappedUv.x + rx), clamp(wrappedUv.y, 0.002, 0.998))).rgb) * 0.11;
+          sum += decodeSample(texture2D(uEnvTex, vec2(fract(wrappedUv.x - rx), clamp(wrappedUv.y, 0.002, 0.998))).rgb) * 0.11;
+          sum += decodeSample(texture2D(uEnvTex, vec2(wrappedUv.x, clamp(wrappedUv.y + ry, 0.002, 0.998))).rgb) * 0.11;
+          sum += decodeSample(texture2D(uEnvTex, vec2(wrappedUv.x, clamp(wrappedUv.y - ry, 0.002, 0.998))).rgb) * 0.11;
+          float drx = rx * 0.72;
+          float dry = ry * 0.72;
+          sum += decodeSample(texture2D(uEnvTex, vec2(fract(wrappedUv.x + drx), clamp(wrappedUv.y + dry, 0.002, 0.998))).rgb) * 0.08;
+          sum += decodeSample(texture2D(uEnvTex, vec2(fract(wrappedUv.x - drx), clamp(wrappedUv.y + dry, 0.002, 0.998))).rgb) * 0.08;
+          sum += decodeSample(texture2D(uEnvTex, vec2(fract(wrappedUv.x + drx), clamp(wrappedUv.y - dry, 0.002, 0.998))).rgb) * 0.08;
+          sum += decodeSample(texture2D(uEnvTex, vec2(fract(wrappedUv.x - drx), clamp(wrappedUv.y - dry, 0.002, 0.998))).rgb) * 0.08;
+          return sum;
         }
 
         void main() {
           vec3 d = normalize(vDir);
-          float h = d.y;
-          // Shift virtual sky horizon down slightly to align with the 3/4 elevated puzzle camera
-          float vh = h + 0.34;
-          float az = atan(d.z, d.x);
+          vec3 col;
 
-          // Base vertical cyclorama gradient
-          vec3 col = vh >= 0.0
-            ? mix(midColor, topColor, pow(clamp(vh * 1.15, 0.0, 1.0), 0.78))
-            : mix(midColor, bottomColor, pow(clamp(-vh * 1.35, 0.0, 1.0), 0.85));
-
-          // Soft atmospheric horizon glow band framing behind the cube
-          float horizonBand = exp(-abs(vh - 0.06) * 4.4);
-
-          if (skyStyle < 0.5) {
-            // 0: Slate Studio — architectural key softbox halo & gentle horizon rim
-            float softbox = exp(-pow(length(vec2(d.x + 0.22, vh - 0.22)) * 1.45, 2.0));
-            col = mix(col, accentColor, softbox * 0.34 + horizonBand * 0.28);
-            float sweep = smoothstep(0.0, 1.0, 0.5 + 0.5 * sin(az * 2.0 + 0.7)) * horizonBand;
-            col += accentColor * sweep * 0.1;
-          } else if (skyStyle < 1.5) {
-            // 1: Midnight Observatory — luminous cobalt horizon + crisp subtle starfield
-            col = mix(col, accentColor, horizonBand * 0.44);
-            float nebula = exp(-pow(length(vec2(d.x - 0.18, vh - 0.14)) * 1.65, 2.0));
-            col += accentColor * nebula * 0.32;
-            if (vh > -0.18) {
-              vec2 sp = vec2(az * 16.0, vh * 22.0);
-              vec2 cell = floor(sp);
-              vec2 f = fract(sp) - 0.5;
-              float r = hash21(cell);
-              if (r > 0.885) {
-                vec2 jitter = (vec2(hash21(cell + 17.3), hash21(cell + 31.7)) - 0.5) * 0.65;
-                float dist = length(f - jitter);
-                float size = 0.02 + (r - 0.885) * 0.22;
-                float star = smoothstep(size, 0.0, dist) * smoothstep(-0.16, 0.16, vh);
-                vec3 sCol = mix(vec3(0.75, 0.88, 1.0), vec3(1.0, 0.94, 0.84), hash21(cell + 5.1));
-                col += sCol * star * 0.85;
-              }
-            }
-          } else if (skyStyle < 2.5) {
-            // 2: Forest Botanical — misty sage horizon & gentle dappled canopy light shafts
-            col = mix(col, accentColor, horizonBand * 0.42);
-            float rayBase = fbm(vec2(az * 2.6 + vh * 1.5, vh * 1.4 + 2.0));
-            float rays = smoothstep(0.40, 0.82, rayBase) * smoothstep(-0.18, 0.32, vh);
-            col += accentColor * rays * 0.28;
-            float canopyBloom = exp(-pow(length(vec2(d.x + 0.15, vh - 0.32)) * 1.45, 2.0));
-            col += accentColor * canopyBloom * 0.24;
-          } else if (skyStyle < 3.5) {
-            // 3: Dusk (Закат) — warm glowing horizon arch & soft layered twilight clouds
-            float sunDir = max(0.0, dot(d, normalize(vec3(-0.32, -0.18, -0.93))));
-            float sunHalo = pow(sunDir, 5.5);
-            float sunCore = pow(sunDir, 36.0);
-            col = mix(col, accentColor, horizonBand * 0.46);
-            col += accentColor * sunHalo * 0.46;
-            col += vec3(1.0, 0.82, 0.62) * sunCore * 0.52;
-            float clouds = fbm(vec2(az * 2.6 + 1.4, vh * 6.5 + 0.5));
-            float cloudMask = smoothstep(0.44, 0.80, clouds) * exp(-abs(vh - 0.14) * 4.5);
-            col = mix(col, mix(topColor, accentColor, 0.62 + sunHalo * 0.3), cloudMask * 0.42);
-          } else if (skyStyle < 4.5) {
-            // 4: Sand Gallery — soft sunlit diagonal studio sweep & warm alabaster bounce
-            float beam = exp(-pow((d.x * 0.65 - vh * 0.72 + 0.08) * 1.55, 2.0)) * smoothstep(-0.32, 0.42, vh);
-            col = mix(col, accentColor, beam * 0.36 + horizonBand * 0.28);
-            float subtlePlaster = (vnoise(vec2(az * 4.5, vh * 6.5)) - 0.5) * 0.026;
-            col += subtlePlaster;
+          if (uHasEnvTex > 0.5) {
+            float u = fract(atan(d.z, d.x) / 6.2831853 + 0.5 + uEnvYaw);
+            float v = asin(clamp(d.y, -1.0, 1.0)) / 3.14159265 + 0.5;
+            col = sampleEnv(vec2(u, v)) * uEnvExposure * uEnvDim;
           } else {
-            // 5: Sky Daylight — airy azure zenith with wispy luminous cumulus bands
-            col = mix(col, accentColor, horizonBand * 0.45);
-            vec2 cp = vec2(az * 2.5 + d.x * 0.8, vh * 4.6 + d.z * 0.4);
-            float c1 = fbm(cp);
-            float c2 = fbm(cp * 2.0 + vec2(4.2, -1.3));
-            float wispy = smoothstep(0.44, 0.78, c1 * 0.68 + c2 * 0.32) * smoothstep(-0.22, 0.08, vh) * smoothstep(0.82, 0.22, vh);
-            col = mix(col, accentColor, wispy * 0.62);
+            float vh = d.y + 0.34;
+            col = vh >= 0.0
+              ? mix(midColor, topColor, pow(clamp(vh * 1.15, 0.0, 1.0), 0.78))
+              : mix(midColor, bottomColor, pow(clamp(-vh * 1.35, 0.0, 1.0), 0.85));
+            float horizonBand = exp(-abs(vh - 0.06) * 4.4);
+            col = mix(col, accentColor, horizonBand * 0.34);
           }
 
-          // Subtle anti-banding dither (1/255) keeps smooth gradients silky clean
+          // Subtle anti-banding dither (1/255)
           col += (hash21(gl_FragCoord.xy) - 0.5) * (1.0 / 255.0);
 
           gl_FragColor = vec4(col, 1.0);
@@ -785,6 +789,7 @@ export class CubeRenderer {
       `,
     });
     this.scene.add(new THREE.Mesh(skyGeo, this.skyMat));
+    this.loadThemePanorama(initialTheme);
 
     // Balanced 360° studio lighting rig (tamed overhead key, bright eye-level side fills, dedicated underside bounce)
     this.hemiLight = new THREE.HemisphereLight(
@@ -801,7 +806,7 @@ export class CubeRenderer {
     this.keyLight.position.set(7.5, 7.6, 8.8);
     if (!this.isSoftwareGl) {
       this.keyLight.castShadow = true;
-      this.keyLight.shadow.mapSize.set(1024, 1024);
+      this.keyLight.shadow.mapSize.set(2048, 2048);
       this.keyLight.shadow.camera.near = 2;
       this.keyLight.shadow.camera.far = 28;
       const d = 5.5;
@@ -852,7 +857,7 @@ export class CubeRenderer {
     // Dedicated softbox PMREM envMap baked ONCE from a detached dark scene (never touches scene.environment)
     this.glassEnvRT = createGlassSoftboxEnvMap(this.renderer);
     if (GLASS_USE_TRANSMISSION) {
-      this.renderer.transmissionResolutionScale = 0.4;
+      this.renderer.transmissionResolutionScale = this.isSoftwareGl ? 0.85 : 1.0;
     }
 
     // Async real PBR textures & studio HDRI (progressive upgrade with zero-flash procedural fallbacks)
@@ -1023,14 +1028,108 @@ export class CubeRenderer {
     return group;
   }
 
+  private applyPanoramaUniforms(theme: SceneTheme, tex: THREE.Texture | null): void {
+    this.skyMat.uniforms.uEnvTex.value = tex;
+    this.skyMat.uniforms.uHasEnvTex.value = tex ? 1.0 : 0.0;
+    this.skyMat.uniforms.uIsHdr.value = theme.isHdr ? 1.0 : 0.0;
+    this.skyMat.uniforms.uEnvExposure.value = theme.panoramaExposure;
+    this.skyMat.uniforms.uEnvBlur.value = theme.panoramaBlur;
+    this.skyMat.uniforms.uEnvDim.value = theme.panoramaDim;
+    this.skyMat.uniforms.uEnvYaw.value = theme.panoramaYaw;
+  }
+
+  private async loadThemePanorama(theme: SceneTheme): Promise<void> {
+    if (this.panoramaCache.has(theme.id) || this.panoramaLoading.has(theme.id) || this.panoramaMissing.has(theme.id)) {
+      return;
+    }
+    this.panoramaLoading.add(theme.id);
+    try {
+      const res = await fetch(theme.panoramaUrl);
+      if (this.disposed || !res.ok) {
+        this.panoramaMissing.add(theme.id);
+        return;
+      }
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      if (contentType.includes('text/html')) {
+        this.panoramaMissing.add(theme.id);
+        return;
+      }
+
+      let tex: THREE.Texture | null = null;
+      if (theme.isHdr) {
+        const buf = await res.arrayBuffer();
+        if (this.disposed || buf.byteLength < 16) return;
+        const head = new TextDecoder('ascii').decode(new Uint8Array(buf, 0, Math.min(16, buf.byteLength)));
+        if (!head.startsWith('#?RADIANCE') && !head.startsWith('#?RGBE')) {
+          this.panoramaMissing.add(theme.id);
+          return;
+        }
+        const parsed = this.panoramaHdrLoader.parse(buf);
+        const hdrTex = new THREE.DataTexture(
+          parsed.data,
+          parsed.width,
+          parsed.height,
+          THREE.RGBAFormat,
+          parsed.type,
+        );
+        hdrTex.colorSpace = parsed.colorSpace ?? THREE.LinearSRGBColorSpace;
+        hdrTex.flipY = true;
+        hdrTex.generateMipmaps = false;
+        hdrTex.minFilter = THREE.LinearFilter;
+        hdrTex.magFilter = THREE.LinearFilter;
+        hdrTex.wrapS = THREE.RepeatWrapping;
+        hdrTex.wrapT = THREE.ClampToEdgeWrapping;
+        hdrTex.needsUpdate = true;
+        tex = hdrTex;
+      } else {
+        const loaded = await this.panoramaTexLoader.loadAsync(theme.panoramaUrl);
+        if (this.disposed) {
+          loaded.dispose();
+          return;
+        }
+        loaded.colorSpace = THREE.NoColorSpace;
+        loaded.flipY = true;
+        loaded.generateMipmaps = false;
+        loaded.minFilter = THREE.LinearFilter;
+        loaded.magFilter = THREE.LinearFilter;
+        loaded.wrapS = THREE.RepeatWrapping;
+        loaded.wrapT = THREE.ClampToEdgeWrapping;
+        loaded.needsUpdate = true;
+        tex = loaded;
+      }
+
+      if (!tex) return;
+      if (this.disposed) {
+        tex.dispose();
+        return;
+      }
+      this.panoramaCache.set(theme.id, tex);
+      if (this.activeThemeId === theme.id) {
+        this.applyPanoramaUniforms(theme, tex);
+        this.requestRender();
+      }
+    } catch {
+      this.panoramaMissing.add(theme.id);
+    } finally {
+      this.panoramaLoading.delete(theme.id);
+    }
+  }
+
   public setTheme(themeId: ThemeId): void {
     const theme: SceneTheme = getThemeById(themeId);
+    this.activeThemeId = theme.id;
     this.scene.background = new THREE.Color(theme.bgHex);
     this.skyMat.uniforms.topColor.value.set(theme.topHex);
     this.skyMat.uniforms.midColor.value.set(theme.midHex);
     this.skyMat.uniforms.bottomColor.value.set(theme.bottomHex);
     this.skyMat.uniforms.accentColor.value.set(theme.accentHex);
-    this.skyMat.uniforms.skyStyle.value = theme.skyStyle;
+
+    const cached = this.panoramaCache.get(theme.id) ?? null;
+    this.applyPanoramaUniforms(theme, cached);
+    if (!cached) {
+      this.loadThemePanorama(theme);
+    }
+
     this.hemiLight.color.set(theme.hemiSkyHex);
     this.hemiLight.groundColor.set(theme.hemiGroundHex).lerp(new THREE.Color('#c6d2e2'), 0.58);
     this.hemiLight.intensity = Math.max(theme.hemiIntensity, 0.72);
@@ -1266,21 +1365,51 @@ export class CubeRenderer {
     const skin: CubeSkin = getSkinById(skinId);
     this.activeSkinId = skin.id;
     const isGlass = skin.id === 'glass';
+    const isCubeGlassTransmission = isGlass && this.shape === 'cube';
     const isWood = skin.id === 'wood';
     const isNeon = skin.id === 'neon';
-    this.glassUniform.value = isGlass ? 1.0 : 0.0;
+    // Two-pass real optical glass on Cube:
+    // - Pass 1 renders opaque speedcube internals + REAL transmissive colored crystal plates (IOR 1.42 + attenuation)
+    // - Pass 2 renders the solid clear outer cubie shells with a custom Snell refraction + RGB dispersion shader
+    //   sampling Pass 1 so BOTH colored plates AND clear glass corners/edges physically refract light!
+    this.useDualGlassPass = isCubeGlassTransmission;
+    if (isCubeGlassTransmission) {
+      if (!this.outerGlassRefractMat) {
+        this.outerGlassRefractMat = createOuterGlassRefractMaterial();
+      }
+      const w = Math.max(this.container.clientWidth, 1);
+      const h = Math.max(this.container.clientHeight, 1);
+      const scale = 1.0;
+      if (!this.outerGlassRefractRT) {
+        const samples = this.renderer.capabilities.isWebGL2 && !this.isSoftwareGl ? 4 : 0;
+        this.outerGlassRefractRT = createOuterGlassRenderTarget(w, h, this.renderer.getPixelRatio(), scale, samples);
+      } else {
+        resizeOuterGlassRenderTarget(this.outerGlassRefractRT, w, h, this.renderer.getPixelRatio(), scale);
+      }
+      this.outerGlassRefractMat.uniforms.uTexelSize.value.set(
+        1 / Math.max(this.outerGlassRefractRT.width, 1),
+        1 / Math.max(this.outerGlassRefractRT.height, 1),
+      );
+    }
+    this.glassUniform.value = isGlass && !isCubeGlassTransmission ? 1.0 : 0.0;
+    if (isCubeGlassTransmission) {
+      this.renderer.transmissionResolutionScale = this.isSoftwareGl ? 0.85 : 1.0;
+    }
     this.refreshEnvironmentIntensity();
 
     // Outer body material:
-    // - Glass: single FrontSide NormalBlending shell, depthWrite: false, dedicated softbox envMap, Fresnel 0.09->0.33, clamped <= 0.85
-    // - Wood: dark roasted walnut with open-pore tangent-space normalMap + satin-oiled bevel roughnessMap [0.58, 0.90]
-    // - Other skins: unchanged
+    // - Cube Glass (pilot): REAL optical transmission + thickness + IOR 1.52 + chromatic dispersion + attenuation
+    // - Other shapes Glass: clean Fresnel shell fallback
+    // - Wood: dark walnut (real wood_table_001 PBR)
+    // - Metal: brushed gunmetal titanium (real Metal049A PBR)
     const isMetallic = skin.id === 'metallic';
     const hasRealMetal = isMetallic && this.realMetalPbr !== null;
     const hasRealWood = isWood && this.realWoodPbr !== null;
     const bodyPbr = isGlass || isWood ? null : this.resolvePbrSet(skin.bodyTexture);
     const bodyNormal = isGlass
-      ? this.glassNormalTex
+      ? isCubeGlassTransmission
+        ? null
+        : this.glassNormalTex
       : isWood
         ? hasRealWood
           ? this.realWoodPbr!.normalMap
@@ -1303,8 +1432,8 @@ export class CubeRenderer {
         : (bodyPbr?.map ?? null);
     const studioEnvTex = this.realHdrEnvRT ? this.realHdrEnvRT.texture : this.glassEnvRT.texture;
     const bodyEnvMap = isGlass ? studioEnvTex : isMetallic && this.realHdrEnvRT ? this.realHdrEnvRT.texture : null;
-    const bodyTransmission = isGlass && GLASS_USE_TRANSMISSION ? 1.0 : 0.0;
-    const bodyTrans = isGlass && !GLASS_USE_TRANSMISSION ? true : Boolean(skin.bodyTransparent && !isGlass);
+    const bodyTransmission = isGlass && !isCubeGlassTransmission && GLASS_USE_TRANSMISSION ? 1.0 : 0.0;
+    const bodyTrans = isGlass && (isCubeGlassTransmission || !GLASS_USE_TRANSMISSION) ? true : Boolean(skin.bodyTransparent && !isGlass);
     const bodyNeedsUpdate =
       this.bodyMaterial.map !== bodyAlbedoMap ||
       this.bodyMaterial.normalMap !== bodyNormal ||
@@ -1331,10 +1460,10 @@ export class CubeRenderer {
     this.bodyMaterial.side = THREE.FrontSide;
     this.bodyMaterial.blending = THREE.NormalBlending;
     // Tint real dark walnut texture warmly near white so we don't double-darken the photo
-    this.bodyMaterial.color.set(hasRealWood ? '#ebd0b3' : skin.bodyHex);
+    this.bodyMaterial.color.set(isCubeGlassTransmission ? '#eef8ff' : hasRealWood ? '#ebd0b3' : skin.bodyHex);
     this.bodyMaterial.emissive.set(skin.bodyEmissive ?? '#000000');
     this.bodyMaterial.emissiveIntensity = skin.bodyEmissiveIntensity ?? 0;
-    this.bodyMaterial.roughness = isWood ? 1.0 : hasRealMetal ? 1.0 : isGlass ? skin.bodyRoughness : skin.bodyRoughness;
+    this.bodyMaterial.roughness = isCubeGlassTransmission ? 0.015 : isWood ? 1.0 : hasRealMetal ? 1.0 : skin.bodyRoughness;
     this.bodyMaterial.metalness = isGlass ? 0.0 : skin.bodyMetalness;
     this.bodyMaterial.map = bodyAlbedoMap;
     this.bodyMaterial.normalMap = bodyNormal;
@@ -1345,20 +1474,40 @@ export class CubeRenderer {
     this.bodyMaterial.envMap = bodyEnvMap;
     this.bodyMaterial.transmission = bodyTransmission;
     this.bodyMaterial.thickness = bodyTransmission > 0 ? 0.85 : 0.0;
+    this.bodyMaterial.dispersion = 0.0;
+    this.bodyMaterial.attenuationColor.set('#ffffff');
+    this.bodyMaterial.attenuationDistance = Infinity;
     this.bodyMaterial.transparent = bodyTrans;
-    this.bodyMaterial.opacity = isGlass && !GLASS_USE_TRANSMISSION ? (skin.bodyOpacity ?? 0.09) : 1.0;
+    this.bodyMaterial.opacity = isCubeGlassTransmission
+      ? 0.06
+      : isGlass && !GLASS_USE_TRANSMISSION
+        ? (skin.bodyOpacity ?? 0.09)
+        : 1.0;
     this.bodyMaterial.depthWrite = !bodyTrans;
     this.bodyMaterial.clearcoat = isGlass ? 1.0 : hasRealWood ? 0.14 : isWood ? 0.06 : isNeon ? 0.55 : hasRealMetal ? 0.24 : skin.bodyTexture === 'carbon' ? 0.14 : 0.0;
-    this.bodyMaterial.clearcoatRoughness = isGlass ? 0.03 : hasRealWood ? 0.42 : isWood ? 0.56 : isNeon ? 0.18 : hasRealMetal ? 0.22 : skin.bodyTexture === 'carbon' ? 0.38 : 0.1;
-    this.bodyMaterial.iridescence = 0.0;
-    this.bodyMaterial.envMapIntensity = isGlass ? 0.88 : hasRealWood ? 0.46 : isWood ? 0.22 : isMetallic ? 1.0 : 0.78;
+    this.bodyMaterial.clearcoatRoughness = isGlass ? 0.01 : hasRealWood ? 0.42 : isWood ? 0.56 : isNeon ? 0.18 : hasRealMetal ? 0.22 : skin.bodyTexture === 'carbon' ? 0.38 : 0.1;
+    this.bodyMaterial.ior = isCubeGlassTransmission ? 1.44 : 1.52;
+    this.bodyMaterial.iridescence = isGlass && !isCubeGlassTransmission ? 0.18 : 0.0;
+    this.bodyMaterial.iridescenceIOR = 1.38;
+    this.bodyMaterial.envMapIntensity = isCubeGlassTransmission ? 1.65 : isGlass ? 1.5 : hasRealWood ? 0.46 : isWood ? 0.22 : isMetallic ? 1.0 : 0.78;
     if (bodyNeedsUpdate) this.bodyMaterial.needsUpdate = true;
+
+    // Show internal GAN/MoYu speedcube anatomy strictly in Cube optical glass mode
+    for (const ig of this.glassInternalsGroups) {
+      ig.visible = isCubeGlassTransmission;
+    }
 
     // Disable opaque shadow casting/receiving on glass shells to avoid extra cost/artifacts
     const castBodyShadow = !this.isSoftwareGl && !isGlass;
+    const bodyMatForCube: THREE.Material =
+      isCubeGlassTransmission && this.outerGlassRefractMat ? this.outerGlassRefractMat : this.bodyMaterial;
     for (const bm of this.bodyMeshes) {
+      if (bm.material !== bodyMatForCube) {
+        bm.material = bodyMatForCube;
+      }
       bm.castShadow = castBodyShadow;
       bm.receiveShadow = castBodyShadow;
+      bm.renderOrder = isGlass ? 2 : 0;
       // Swap to per-cubie UV-shifted geometry strictly for Wood skin (same shared material)
       const targetGeo = (isWood ? bm.userData.woodGeo : bm.userData.baseGeo) as THREE.BufferGeometry | undefined;
       if (targetGeo && bm.geometry !== targetGeo) {
@@ -1367,9 +1516,9 @@ export class CubeRenderer {
     }
 
     // Sticker tile materials:
-    // - Glass: translucent glossy colored glass/acrylic (opacity 0.78, roughness 0.08, clearcoat 1.0, perimeter thickness AO)
-    // - Wood: vivid stained open-pore oak/ash (real normalMap + tileRoughnessMap [0.50, 0.86] + crisp seam AO)
-    // - Other skins: unchanged
+    // - Cube Glass (pilot): OPAQUE deep-glossy beveled crystal inlays recessed inside glass cubies so transmission refracts them!
+    // - Other shapes Glass: translucent glossy acrylic fallback
+    // - Wood: vivid stained open-pore oak/ash (real wood_table_001 grain)
     const stickerPbr = isGlass || isWood
       ? null
       : skin.stickerTexture
@@ -1391,17 +1540,21 @@ export class CubeRenderer {
           : this.woodPbr.tileRoughnessMap
         : (stickerPbr?.roughnessMap ?? null);
     const stickerEnvMap = isGlass ? studioEnvTex : isMetallic && this.realHdrEnvRT ? this.realHdrEnvRT.texture : null;
-    const stickerAoMap = this.tileAoTex;
-    const stickerAoIntensity = isGlass
-      ? 0.44
-      : isWood
-        ? 0.52
-        : skin.stickerTexture === 'carbon'
-          ? 0.5
-          : skin.stickerTexture === 'brushed'
-            ? 0.42
-            : 0.46;
-    const stickerTrans = Boolean(skin.stickerTransparent);
+    const stickerAoMap = isCubeGlassTransmission ? null : this.tileAoTex;
+    const stickerAoIntensity = isCubeGlassTransmission
+      ? 0.0
+      : isGlass
+        ? 0.44
+        : isWood
+          ? 0.52
+          : skin.stickerTexture === 'carbon'
+            ? 0.5
+            : skin.stickerTexture === 'brushed'
+              ? 0.42
+              : 0.46;
+    // Transmissive colored crystal plates on Cube MUST use transparent: false + depthWrite: true
+    const stickerTransmission = isCubeGlassTransmission ? 1.0 : 0.0;
+    const stickerTrans = isCubeGlassTransmission ? false : Boolean(skin.stickerTransparent);
     const stickerOpacity = stickerTrans ? (skin.stickerOpacity ?? 0.78) : 1.0;
     const stickerNormStrength = hasRealWood
       ? 0.85
@@ -1445,16 +1598,28 @@ export class CubeRenderer {
         mat.roughnessMap !== stickerRoughMap ||
         mat.envMap !== stickerEnvMap ||
         mat.aoMap !== stickerAoMap ||
+        mat.transmission !== stickerTransmission ||
         mat.transparent !== stickerTrans;
-      mat.color.set(hex);
-      mat.emissive.set(emissiveHex);
-      mat.emissiveIntensity = emissiveInt;
-      mat.roughness = isWood ? 1.0 : hasRealMetal ? 1.0 : key === 'white' ? skin.stickerWhiteRoughness : skin.stickerRoughness;
-      mat.metalness = skin.stickerMetalness;
-      mat.clearcoat = skin.stickerClearcoat;
-      mat.clearcoatRoughness = skin.stickerClearcoatRoughness;
+      const glassPlate = isCubeGlassTransmission ? GLASS_PLATE_PALETTE[key] : null;
+      mat.color.set(glassPlate ? glassPlate.color : hex);
+      mat.emissive.set(glassPlate ? glassPlate.glow : emissiveHex);
+      mat.emissiveIntensity = glassPlate ? (key === 'white' ? 0.22 : 0.14) : emissiveInt;
+      mat.roughness = isCubeGlassTransmission
+        ? key === 'white'
+          ? 0.06
+          : 0.025
+        : isWood
+          ? 1.0
+          : hasRealMetal
+            ? 1.0
+            : key === 'white'
+              ? skin.stickerWhiteRoughness
+              : skin.stickerRoughness;
+      mat.metalness = isCubeGlassTransmission ? 0.0 : skin.stickerMetalness;
+      mat.clearcoat = isCubeGlassTransmission ? 1.0 : skin.stickerClearcoat;
+      mat.clearcoatRoughness = isCubeGlassTransmission ? 0.015 : skin.stickerClearcoatRoughness;
       mat.envMap = stickerEnvMap;
-      mat.envMapIntensity = skin.stickerEnvIntensity;
+      mat.envMapIntensity = isCubeGlassTransmission ? 1.85 : skin.stickerEnvIntensity;
       mat.map = tileAlbedoMap;
       mat.normalMap = stickerNormal;
       mat.normalScale.set(stickerNormStrength, stickerNormStrength);
@@ -1463,6 +1628,12 @@ export class CubeRenderer {
       mat.roughnessMap = stickerRoughMap;
       mat.aoMap = stickerAoMap;
       mat.aoMapIntensity = stickerAoIntensity;
+      mat.transmission = stickerTransmission;
+      mat.thickness = isCubeGlassTransmission ? 0.46 : 0.0;
+      mat.ior = isCubeGlassTransmission ? 1.42 : 1.5;
+      mat.dispersion = isCubeGlassTransmission ? 0.36 : 0.0;
+      mat.attenuationColor.set(glassPlate ? glassPlate.atten : '#ffffff');
+      mat.attenuationDistance = glassPlate ? glassPlate.dist : Infinity;
       mat.iridescence = 0.0;
       mat.transparent = stickerTrans;
       mat.opacity = stickerOpacity;
@@ -1471,12 +1642,18 @@ export class CubeRenderer {
       if (needsUpdate) mat.needsUpdate = true;
     }
 
-    // Apply sticker visual scale (curved/polyhedral shapes stay flush at 1.0)
-    const s = skin.stickerScale;
-    const zScale = isWood ? 0.36 : 1.0;
+    // Seat colored transmissive crystal plates inside a generous (~12%) solid clear refracting crystal border on Cube
+    const s = isCubeGlassTransmission ? 0.9 : skin.stickerScale;
+    const zScale = isCubeGlassTransmission ? 1.55 : isWood ? 0.36 : 1.0;
     for (const mesh of this.stickerMeshes) {
+      mesh.renderOrder = isGlass ? 1 : 0;
+      const basePos = mesh.userData.basePos as THREE.Vector3 | undefined;
+      const inlayPos = mesh.userData.inlayPos as THREE.Vector3 | undefined;
+      if (basePos && inlayPos) {
+        mesh.position.copy(isCubeGlassTransmission ? inlayPos : basePos);
+      }
       if (this.shape === 'pyraminx') {
-        const pyrScale = skin.id === 'stickerless' ? 1.18 : isGlass ? 0.86 : isWood ? 1.04 : 1.0;
+        const pyrScale = skin.id === 'stickerless' ? 1.18 : isGlass ? 0.94 : isWood ? 1.04 : 1.0;
         mesh.scale.set(pyrScale, pyrScale, pyrScale);
       } else if (this.shape === 'sphere' || this.shape === 'skewb' || this.shape === 'megaminx') {
         mesh.scale.set(1, 1, 1);
@@ -1510,6 +1687,11 @@ export class CubeRenderer {
     this.bodyMeshes = [];
     this.stickerMeshes = [];
     this.hitMeshes = [];
+    this.glassInternalsGroups = [];
+    if (this.glassInternalsDispose) {
+      this.glassInternalsDispose();
+      this.glassInternalsDispose = null;
+    }
 
     if (this.coreGroup) {
       this.puzzleContent.remove(this.coreGroup);
@@ -1564,7 +1746,7 @@ export class CubeRenderer {
     const cubieSize = spacing * 0.962;
     const cornerRadius = cubieSize * 0.095;
 
-    const cubieGeo = new RoundedBoxGeometry(cubieSize, cubieSize, cubieSize, is5x5 ? 3 : 6, cornerRadius);
+    const cubieGeo = new RoundedBoxGeometry(cubieSize, cubieSize, cubieSize, is5x5 ? 5 : 8, cornerRadius);
 
     const stickerWidth = cubieSize * 0.79;
     const stickerShape = createRoundedRectShape(stickerWidth, stickerWidth, stickerWidth * 0.14);
@@ -1574,8 +1756,8 @@ export class CubeRenderer {
       bevelEnabled: true,
       bevelThickness: cubieSize * 0.022,
       bevelSize,
-      bevelSegments: is5x5 ? 2 : 5,
-      curveSegments: is5x5 ? 6 : 12,
+      bevelSegments: is5x5 ? 4 : 6,
+      curveSegments: is5x5 ? 10 : 18,
     });
     stickerGeo.center();
     normalizeStickerPlanarUVs(stickerGeo, stickerWidth + bevelSize * 2);
@@ -1589,7 +1771,18 @@ export class CubeRenderer {
     this.puzzleContent.add(this.coreGroup);
 
     const stickerOffset = cubieSize * 0.5 - cubieSize * 0.002;
+    // Outer crystal plate position (0.415 + 0.054 = 0.469, nested cleanly inside the 0.5 solid crystal block)
+    const glassInlayOffset = cubieSize * 0.415;
     const solved = createSolvedGridPuzzle(shape, size);
+
+    // Internal GAN/MoYu-style speedcube anatomy (ribs, magnet capsules, brass collars, core stalks)
+    // Pilot on Cube 2x2..4x4 so real transmission physically bends & magnifies every detail inside
+    const internalsFactory = !isCuboid && size <= 4
+      ? createGlassCubieInternalsFactory(cubieSize, this.coreMaterials)
+      : null;
+    if (internalsFactory) {
+      this.glassInternalsDispose = internalsFactory.dispose;
+    }
 
     let pieceIdx = 0;
     let stickerIdx = 0;
@@ -1619,6 +1812,14 @@ export class CubeRenderer {
       this.bodyMeshes.push(bodyMesh);
       this.hitMeshes.push(bodyMesh);
 
+      if (internalsFactory) {
+        const extFaces = Object.keys(cubieData.stickers) as FaceKey[];
+        const internals = internalsFactory.buildForCubie(cubieData.x, cubieData.y, cubieData.z, extFaces);
+        internals.visible = this.activeSkinId === 'glass' && !isCuboid;
+        group.add(internals);
+        this.glassInternalsGroups.push(internals);
+      }
+
       for (const [faceKey, colorName] of Object.entries(cubieData.stickers) as [FaceKey, string][]) {
         stickerIdx++;
         const [nx, ny, nz] = FACE_NORMALS[faceKey];
@@ -1626,7 +1827,11 @@ export class CubeRenderer {
         this.disposableGeos.push(stWoodGeo);
 
         const sticker = new THREE.Mesh(stickerGeo, this.stickerMaterials[colorName]);
-        sticker.position.set(nx * stickerOffset, ny * stickerOffset, nz * stickerOffset);
+        const basePos = new THREE.Vector3(nx * stickerOffset, ny * stickerOffset, nz * stickerOffset);
+        const inlayPos = new THREE.Vector3(nx * glassInlayOffset, ny * glassInlayOffset, nz * glassInlayOffset);
+        sticker.position.copy(basePos);
+        sticker.userData.basePos = basePos;
+        sticker.userData.inlayPos = inlayPos;
         // Colored tiles render AFTER core (0) and BEFORE outer glass shell (2)
         sticker.renderOrder = 1;
 
@@ -2401,16 +2606,36 @@ export class CubeRenderer {
   }
 
   /**
-   * Returns true when the camera is zoomed in closely enough that single-finger drags
-   * directly on the puzzle surface should orbit the camera for close inspection instead of turning layers.
+   * Returns true when the camera is zoomed in closely enough that slow single-finger drags
+   * directly on the puzzle surface orbit the camera for close inspection while fast swipes still turn layers.
    */
   private isCloseInspectZoom(): boolean {
     const dist = this.camera.position.distanceTo(this.controls.target);
     const aspect = Math.max(this.camera.aspect, 0.35);
     const basePos = getBaseCameraPos(this.shape, 'playing');
     const fitScale = aspect < 1 ? Math.min(1.65, 1.02 / aspect) : 1.0;
-    const threshold = basePos.length() * fitScale * 0.72;
+    const threshold = basePos.length() * fitScale * CLOSE_INSPECT_ZOOM_RATIO;
     return dist <= threshold;
+  }
+
+  private orbitCameraByScreenDelta(deltaX: number, deltaY: number): void {
+    const height = Math.max(this.renderer.domElement.clientHeight, 1);
+    const rotSpeed = 0.85 * this.controls.rotateSpeed;
+    const dTheta = (2 * Math.PI * deltaX * rotSpeed) / height;
+    const dPhi = (2 * Math.PI * deltaY * rotSpeed) / height;
+
+    _vec3A.copy(this.camera.position).sub(this.controls.target);
+    _spherical.setFromVector3(_vec3A);
+    _spherical.theta -= dTheta;
+    _spherical.phi = Math.max(
+      this.controls.minPolarAngle + 0.01,
+      Math.min(this.controls.maxPolarAngle - 0.01, _spherical.phi - dPhi),
+    );
+    _vec3A.setFromSpherical(_spherical);
+    this.camera.position.copy(this.controls.target).add(_vec3A);
+    this.camera.lookAt(this.controls.target);
+    this.controls.update();
+    this.requestRender();
   }
 
   private handlePointerDown = (e: PointerEvent): void => {
@@ -2436,20 +2661,35 @@ export class CubeRenderer {
       return;
     }
 
-    // Close-up inspect mode: when zoomed in near the puzzle, 1-finger drag orbits even over stickers
-    if (this.isCloseInspectZoom()) {
-      this.controls.enabled = true;
-      return;
-    }
-
     this.updatePointerNdc(e.clientX, e.clientY);
     this.raycaster.setFromCamera(this.pointerNdc, this.camera);
     const hits = this.raycaster.intersectObjects(this.hitMeshes, false);
-    if (hits.length === 0) return;
+    if (hits.length === 0) {
+      this.closeDrag = null;
+      return;
+    }
+
+    // Close-up inspect mode: defer decision until drag speed is known
+    // Slow deliberate drag -> orbit cube smoothly; fast flick/swipe -> turn the face even up close!
+    this.closeDrag = this.isCloseInspectZoom()
+      ? {
+          pointerId: e.pointerId,
+          mode: 'pending',
+          startX: e.clientX,
+          startY: e.clientY,
+          lastX: e.clientX,
+          lastY: e.clientY,
+          startMs: performance.now(),
+          isTouch,
+        }
+      : null;
 
     const hit = hits[0];
     const pieceGroup = hit.object.userData.pieceGroup as THREE.Group | undefined;
-    if (!pieceGroup || !hit.face) return;
+    if (!pieceGroup || !hit.face) {
+      this.closeDrag = null;
+      return;
+    }
 
     _vec3A.copy(hit.face.normal).transformDirection(hit.object.matrixWorld);
     _mat4.copy(this.puzzleContent.matrixWorld).invert();
@@ -2612,6 +2852,33 @@ export class CubeRenderer {
         return;
       }
       if (this.touchPinch.isPinching) return;
+    }
+
+    if (this.closeDrag && e.pointerId === this.closeDrag.pointerId) {
+      const cd = this.closeDrag;
+      if (cd.mode === 'orbit') {
+        this.orbitCameraByScreenDelta(e.clientX - cd.lastX, e.clientY - cd.lastY);
+        cd.lastX = e.clientX;
+        cd.lastY = e.clientY;
+        return;
+      }
+      const decision = classifyCloseDragGesture(
+        e.clientX - cd.startX,
+        e.clientY - cd.startY,
+        performance.now() - cd.startMs,
+        cd.isTouch,
+      );
+      if (decision === 'pending') return;
+      if (decision === 'orbit') {
+        cd.mode = 'orbit';
+        this.drag = null;
+        this.orbitCameraByScreenDelta(e.clientX - cd.lastX, e.clientY - cd.lastY);
+        cd.lastX = e.clientX;
+        cd.lastY = e.clientY;
+        return;
+      }
+      // Fast swipe flick: clear closeDrag and proceed immediately with normal face rotation
+      this.closeDrag = null;
     }
 
     if (!this.drag || e.pointerId !== this.drag.pointerId) return;
@@ -2928,6 +3195,14 @@ export class CubeRenderer {
       if (this.touchPinch.isPinching) return;
     }
 
+    if (this.closeDrag && e.pointerId === this.closeDrag.pointerId) {
+      this.closeDrag = null;
+      this.drag = null;
+      this.controls.enabled = true;
+      this.requestRender();
+      return;
+    }
+
     if (!this.drag || e.pointerId !== this.drag.pointerId) return;
     const d = this.drag;
     this.drag = null;
@@ -3050,6 +3325,7 @@ export class CubeRenderer {
   };
 
   private cancelDrag(restoreControls = true): void {
+    this.closeDrag = null;
     if (!this.drag) {
       if (restoreControls) this.controls.enabled = true;
       return;
@@ -3088,7 +3364,15 @@ export class CubeRenderer {
     const nextAspect = width / height;
     this.camera.aspect = nextAspect;
     this.camera.updateProjectionMatrix();
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 3));
     this.renderer.setSize(width, height);
+    if (this.outerGlassRefractRT) {
+      resizeOuterGlassRenderTarget(this.outerGlassRefractRT, width, height, this.renderer.getPixelRatio(), 1.0);
+      this.outerGlassRefractMat?.uniforms.uTexelSize.value.set(
+        1 / Math.max(this.outerGlassRefractRT.width, 1),
+        1 / Math.max(this.outerGlassRefractRT.height, 1),
+      );
+    }
 
     if ((prevAspect >= 1 && nextAspect < 1) || (prevAspect < 1 && nextAspect >= 1)) {
       const base = getBaseCameraPos(this.shape, this.phase);
@@ -3232,7 +3516,41 @@ export class CubeRenderer {
       this.lastTickMs = now;
 
       const more = this.updateScene(dt);
-      this.renderer.render(this.scene, this.camera);
+      if (this.useDualGlassPass && this.outerGlassRefractRT && this.outerGlassRefractMat) {
+        const prevHintVis = this.hintVisual.group.visible;
+        const prevConfettiVis = this.confettiMesh.visible;
+
+        // Pass 1: capture opaque speedcube internals + REAL transmissive colored crystal plates
+        for (const bm of this.bodyMeshes) bm.visible = false;
+        this.hintVisual.group.visible = false;
+        this.confettiMesh.visible = false;
+        for (const sm of this.stickerMeshes) sm.visible = true;
+        if (this.coreGroup) this.coreGroup.visible = true;
+        for (const ig of this.glassInternalsGroups) ig.visible = true;
+
+        this.renderer.setRenderTarget(this.outerGlassRefractRT);
+        this.renderer.clear();
+        this.renderer.render(this.scene, this.camera);
+
+        // Pass 2: render solid clear outer crystal shells refracting Pass 1 with Snell bend + RGB dispersion
+        this.renderer.setRenderTarget(null);
+        this.outerGlassRefractMat.uniforms.uRefractTex.value = this.outerGlassRefractRT.texture;
+        for (const bm of this.bodyMeshes) bm.visible = true;
+        this.hintVisual.group.visible = prevHintVis;
+        this.confettiMesh.visible = prevConfettiVis;
+        for (const sm of this.stickerMeshes) sm.visible = false;
+        if (this.coreGroup) this.coreGroup.visible = false;
+        for (const ig of this.glassInternalsGroups) ig.visible = false;
+
+        this.renderer.render(this.scene, this.camera);
+
+        // Restore internal mesh visibility flags for consistent raycasting & state switching
+        for (const sm of this.stickerMeshes) sm.visible = true;
+        if (this.coreGroup) this.coreGroup.visible = true;
+        for (const ig of this.glassInternalsGroups) ig.visible = true;
+      } else {
+        this.renderer.render(this.scene, this.camera);
+      }
 
       const done = () => {
         this.renderBusy = false;
@@ -3261,6 +3579,10 @@ export class CubeRenderer {
 
     this.clearPuzzleMeshes();
     this.controls.dispose();
+    this.outerGlassRefractRT?.dispose();
+    this.outerGlassRefractRT = null;
+    this.outerGlassRefractMat?.dispose();
+    this.outerGlassRefractMat = null;
     this.envRT.dispose();
     this.glassEnvRT.dispose();
     this.polymerPbr.dispose();
@@ -3278,6 +3600,8 @@ export class CubeRenderer {
     this.glassNormalTex.dispose();
     this.shadowTex.dispose();
     this.floorFadeTex.dispose();
+    this.panoramaCache.forEach((tex) => tex.dispose());
+    this.panoramaCache.clear();
     this.skyMat.dispose();
     this.floorMat.dispose();
     this.plinthMat.dispose();

@@ -54,19 +54,19 @@ test('sanitizers enforce blueprint bounds and block unsafe URLs or IDs', () => {
     muted: true,
   });
   assert.deepEqual(prefs, {
-    themeId: 'slate',
+    themeId: 'night_sky',
     skinId: 'classic',
     puzzleShape: 'cube',
     muted: true,
   });
   const validNew = sanitizeUserPreferences({
-    themeId: 'midnight',
+    themeId: 'sunset',
     skinId: 'neon',
     puzzleShape: 'megaminx',
     muted: false,
   });
   assert.deepEqual(validNew, {
-    themeId: 'midnight',
+    themeId: 'sunset',
     skinId: 'neon',
     puzzleShape: 'megaminx',
     muted: false,

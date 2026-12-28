@@ -29,7 +29,7 @@ export function buildSphericalPatchGeometry(
   v1: number,
   rInner: number,
   rOuter: number,
-  segments = 8,
+  segments = 12,
 ): THREE.BufferGeometry {
   const { n, u, v } = FACE_BASIS[faceKey];
   const positions: number[] = [];

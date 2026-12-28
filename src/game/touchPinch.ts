@@ -110,3 +110,33 @@ export class TouchPinchTracker {
     this.lastDistance = null;
   }
 }
+
+/**
+ * Fraction of the fitted base camera distance at which close-up inspection begins.
+ * Lower values require zooming in closer before slow surface drags orbit the cube.
+ */
+export const CLOSE_INSPECT_ZOOM_RATIO = 0.56;
+
+export type CloseDragDecision = 'pending' | 'orbit' | 'face';
+
+/**
+ * Classifies a pointer drag initiated on the puzzle surface while zoomed in close:
+ * - Below slop distance: 'pending'
+ * - Slow deliberate drag (inspection): 'orbit'
+ * - Fast flick / swipe: 'face' (allows turning layers even up close)
+ */
+export function classifyCloseDragGesture(
+  dx: number,
+  dy: number,
+  elapsedMs: number,
+  isTouch: boolean,
+): CloseDragDecision {
+  const dist = Math.hypot(dx, dy);
+  const slopPx = isTouch ? 12 : 9;
+  if (dist < slopPx) return 'pending';
+
+  const speedPxPerMs = dist / Math.max(1, elapsedMs);
+  const fastSwipeThreshold = isTouch ? 0.45 : 0.35;
+  return speedPxPerMs >= fastSwipeThreshold ? 'face' : 'orbit';
+}
+

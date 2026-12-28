@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { computeZoomDistance, TouchPinchTracker } from './touchPinch';
+import {
+  CLOSE_INSPECT_ZOOM_RATIO,
+  classifyCloseDragGesture,
+  computeZoomDistance,
+  TouchPinchTracker,
+} from './touchPinch';
 
 test('single touch does not enter pinch mode or block face drag', () => {
   const tracker = new TouchPinchTracker();
@@ -51,3 +56,25 @@ test('computeZoomDistance zooms in when fingers spread, zooms out when pinched, 
   assert.equal(computeZoomDistance(10, 0, 100, 4.2, 28), 10);
   assert.equal(computeZoomDistance(10, 100, 2, 4.2, 28), 10);
 });
+
+test('classifyCloseDragGesture keeps slow drags in orbit and turns faces on fast swipes', () => {
+  // Closer zoom threshold than legacy 0.72
+  assert.ok(CLOSE_INSPECT_ZOOM_RATIO < 0.65 && CLOSE_INSPECT_ZOOM_RATIO > 0.4);
+
+  // Within slop stays pending
+  assert.equal(classifyCloseDragGesture(5, 4, 15, true), 'pending');
+  assert.equal(classifyCloseDragGesture(4, 3, 20, false), 'pending');
+
+  // Slow deliberate touch drag -> orbit for close inspection
+  assert.equal(classifyCloseDragGesture(14, 0, 90, true), 'orbit');
+  assert.equal(classifyCloseDragGesture(0, 16, 120, true), 'orbit');
+
+  // Fast touch swipe flick -> turn face even up close
+  assert.equal(classifyCloseDragGesture(16, 0, 25, true), 'face');
+  assert.equal(classifyCloseDragGesture(0, 22, 32, true), 'face');
+
+  // Mouse slow vs fast drag thresholds
+  assert.equal(classifyCloseDragGesture(12, 0, 80, false), 'orbit');
+  assert.equal(classifyCloseDragGesture(14, 0, 25, false), 'face');
+});
+

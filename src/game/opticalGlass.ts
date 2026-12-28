@@ -36,16 +36,18 @@ export function createGlassSoftboxEnvMap(renderer: THREE.WebGLRenderer): THREE.W
     disposables.push(geo, mat);
   };
 
-  // 4 narrow, modest architectural softbox strips + subtle bottom bounce for crisp 360° reflections
-  addPanel(6.2, 0.72, 0xeaf5ff, 1.35, [0.0, 6.2, 2.4], [0, 0, 0]);     // Overhead cool strip (tamed glare)
-  addPanel(0.85, 5.2, 0xcbe8ff, 1.45, [-6.0, 0.8, 2.8], [0, 0, 0]);    // Left side strip
-  addPanel(0.9, 4.8, 0xfff0dc, 1.3, [6.2, 0.9, 1.8], [0, 0, 0]);       // Right warm side strip
-  addPanel(5.4, 0.75, 0x9cd8f0, 1.15, [0.4, 1.4, -6.2], [0, 0, 0]);    // Rear subtle rim strip
-  addPanel(5.6, 5.6, 0x9bb8d8, 0.65, [0.0, -6.2, 0.8], [0, 0, 0]);     // Soft underside bounce
+  // High-contrast crisp optical studio windows wrapping front & sides so flat glass faces AND bevels gleam
+  addPanel(8.0, 2.6, 0xf6fbff, 3.1, [0.0, 6.2, 2.8], [0, 0, 0]);      // Overhead skylight window
+  addPanel(2.4, 6.6, 0xdcf0ff, 2.8, [-5.8, 1.2, 3.6], [0, 0, 0]);     // Left key window (catches green face)
+  addPanel(2.4, 6.2, 0xfff5e8, 2.6, [5.8, 1.6, 3.4], [0, 0, 0]);      // Right key window (catches red face)
+  addPanel(5.2, 1.2, 0xffffff, 2.9, [2.2, 4.2, 6.2], [0, 0, 0]);      // Front-upper diagonal sheen bar
+  addPanel(1.1, 4.8, 0xe6f4ff, 2.4, [-2.4, 2.4, 6.4], [0, 0, 0]);     // Front-left vertical glint strip
+  addPanel(6.2, 1.8, 0xa8dfff, 1.85, [0.2, 1.4, -6.2], [0, 0, 0]);    // Rear sapphire rim window
+  addPanel(7.2, 7.2, 0xbad6f2, 1.1, [0.0, -6.2, 1.0], [0, 0, 0]);     // Clean bottom crystal bounce
 
   const pmrem = new THREE.PMREMGenerator(renderer);
   pmrem.compileEquirectangularShader();
-  const rt = pmrem.fromScene(detachedScene, 0.035);
+  const rt = pmrem.fromScene(detachedScene, 0.014);
 
   pmrem.dispose();
   for (const d of disposables) d.dispose();
@@ -167,7 +169,7 @@ export function attachGlassBodyShader(
   mat: THREE.MeshPhysicalMaterial,
   uniformRef: { value: number },
 ): void {
-  mat.customProgramCacheKey = () => 'optical-glass-body-clean-v7';
+  mat.customProgramCacheKey = () => 'optical-glass-body-crystal-v8';
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uIsGlass = uniformRef;
     shader.fragmentShader =
@@ -180,17 +182,27 @@ export function attachGlassBodyShader(
           vec3 _v = normalize(vViewPosition);
           float _ndv = clamp(abs(dot(_n, _v)), 0.0, 1.0);
           float _om = 1.0 - _ndv;
-          float _fres = _om * _om;
+          float _fres = pow(_om, 2.8);
+          float _rim = pow(_om, 5.2);
 
-          // Subtle cool green-cyan borosilicate glass tint stronger at grazing angles
-          vec3 _glassTint = vec3(0.56, 0.78, 0.80);
-          gl_FragColor.rgb = mix(gl_FragColor.rgb, _glassTint, _fres * 0.28);
+          // Subtle optical quartz edge dispersion (cool sapphire edge shifting to bright ice-white glint)
+          vec3 _quartzEdge = mix(vec3(0.66, 0.88, 1.0), vec3(0.96, 0.99, 1.0), _rim);
+          vec3 _chroma = vec3(
+            0.92 + 0.08 * sin(_n.x * 3.1 + _n.y * 2.4),
+            0.96,
+            0.92 + 0.08 * cos(_n.y * 3.1 - _n.z * 2.2)
+          );
+          vec3 _edgeGlow = _quartzEdge * _chroma;
 
-          // Strict reflection/Fresnel ceiling prevents blinding white flashes while rotating
-          gl_FragColor.rgb = clamp(gl_FragColor.rgb, vec3(0.0), vec3(0.85));
+          // Keep center crystal-clear so internal springs/core stay sharp; illuminate bevels richly
+          gl_FragColor.rgb = mix(gl_FragColor.rgb * 1.12, _edgeGlow, _fres * 0.62);
+          gl_FragColor.rgb += _edgeGlow * _rim * 0.42;
 
-          // Opacity: ~0.09 face-on -> ~0.33 grazing angle
-          gl_FragColor.a = clamp(0.09 + _fres * 0.24, 0.07, 0.36);
+          // Allow crisp optical specular sparkle while keeping peaks controlled
+          gl_FragColor.rgb = clamp(gl_FragColor.rgb, vec3(0.0), vec3(1.35));
+
+          // Ultra-clear center (0.035) -> crisp glowing quartz rim (0.64)
+          gl_FragColor.a = clamp(0.035 + _fres * 0.52 + _rim * 0.24, 0.03, 0.68);
         }
         #include <dithering_fragment>
         `,

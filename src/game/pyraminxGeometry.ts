@@ -258,7 +258,7 @@ export function buildPyraminxStickerGeometry(
   // Create a smooth rounded-corner triangular outline in local 3D plane (18 points)
   const rawLocal = faceVerts.map((v) => v.clone().sub(triCenter).multiplyScalar(inset));
   const outline: THREE.Vector3[] = [];
-  const cornerSegs = 5;
+  const cornerSegs = 8;
   const cornerTrim = 0.16;
 
   for (let i = 0; i < 3; i++) {
