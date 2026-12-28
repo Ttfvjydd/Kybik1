@@ -36,15 +36,69 @@ export function createGlassSoftboxEnvMap(renderer: THREE.WebGLRenderer): THREE.W
     disposables.push(geo, mat);
   };
 
-  // 4 narrow, modest architectural softbox strips for crisp thin reflections (never blinding white)
-  addPanel(6.2, 0.72, 0xeaf5ff, 1.65, [0.0, 6.2, 2.4], [0, 0, 0]);     // Overhead cool strip
-  addPanel(0.68, 5.2, 0xcbe8ff, 1.4, [-6.0, 1.5, 2.8], [0, 0, 0]);     // Left narrow key strip
-  addPanel(0.75, 4.4, 0xfff0dc, 1.2, [6.2, 2.0, 1.6], [0, 0, 0]);      // Right warm accent strip
-  addPanel(5.4, 0.65, 0x9cd8f0, 1.05, [0.4, 2.2, -6.2], [0, 0, 0]);    // Rear subtle rim strip
+  // 4 narrow, modest architectural softbox strips + subtle bottom bounce for crisp 360° reflections
+  addPanel(6.2, 0.72, 0xeaf5ff, 1.35, [0.0, 6.2, 2.4], [0, 0, 0]);     // Overhead cool strip (tamed glare)
+  addPanel(0.85, 5.2, 0xcbe8ff, 1.45, [-6.0, 0.8, 2.8], [0, 0, 0]);    // Left side strip
+  addPanel(0.9, 4.8, 0xfff0dc, 1.3, [6.2, 0.9, 1.8], [0, 0, 0]);       // Right warm side strip
+  addPanel(5.4, 0.75, 0x9cd8f0, 1.15, [0.4, 1.4, -6.2], [0, 0, 0]);    // Rear subtle rim strip
+  addPanel(5.6, 5.6, 0x9bb8d8, 0.65, [0.0, -6.2, 0.8], [0, 0, 0]);     // Soft underside bounce
 
   const pmrem = new THREE.PMREMGenerator(renderer);
   pmrem.compileEquirectangularShader();
-  const rt = pmrem.fromScene(detachedScene, 0.03);
+  const rt = pmrem.fromScene(detachedScene, 0.035);
+
+  pmrem.dispose();
+  for (const d of disposables) d.dispose();
+  detachedScene.clear();
+
+  return rt;
+}
+
+/**
+ * Generates a balanced 360° product-studio PMREM environment map with:
+ * - Soft, glare-free overhead diffuser (no harsh bulb hotspots)
+ * - Broad wrap-around side softboxes illuminating left, right, front, and back evenly
+ * - Dedicated underside bounce floor so the bottom face stays bright and readable
+ */
+export function createBalancedStudioEnvMap(renderer: THREE.WebGLRenderer): THREE.WebGLRenderTarget {
+  const detachedScene = new THREE.Scene();
+  detachedScene.background = new THREE.Color(0x465164);
+
+  const disposables: Array<{ dispose: () => void }> = [];
+
+  const addPanel = (
+    w: number,
+    h: number,
+    colorHex: number,
+    intensity: number,
+    pos: [number, number, number],
+    lookAt: [number, number, number],
+  ) => {
+    const geo = new THREE.PlaneGeometry(w, h);
+    const col = new THREE.Color(colorHex).multiplyScalar(intensity);
+    const mat = new THREE.MeshBasicMaterial({ color: col, toneMapped: false });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.set(pos[0], pos[1], pos[2]);
+    mesh.lookAt(lookAt[0], lookAt[1], lookAt[2]);
+    detachedScene.add(mesh);
+    disposables.push(geo, mat);
+  };
+
+  // Gentle top diffuser (controlled so white tiles & chrome chamfers never blow out)
+  addPanel(9.5, 9.5, 0xf2f6fc, 0.92, [0.0, 7.2, 1.2], [0, 0, 0]);
+  // Broad wrap-around side softboxes (evenly lights every vertical face from all orbits)
+  addPanel(9.0, 6.2, 0xe8f2ff, 1.12, [-7.2, 0.4, 3.6], [0, 0, 0]);
+  addPanel(9.0, 6.2, 0xfff4e6, 1.08, [7.2, 0.4, 3.6], [0, 0, 0]);
+  addPanel(8.8, 6.0, 0xdceaff, 0.98, [-6.4, 0.2, -5.2], [0, 0, 0]);
+  addPanel(8.8, 6.0, 0xf3ece4, 0.98, [6.4, 0.2, -5.2], [0, 0, 0]);
+  // Soft front eye-level fill panel
+  addPanel(7.0, 5.2, 0xf5f8fd, 0.85, [0.0, 0.0, 8.2], [0, 0, 0]);
+  // Broad underside bounce floor (keeps bottom face colorful and crisp when flipped)
+  addPanel(11.0, 11.0, 0xd6e1f0, 0.88, [0.0, -6.8, 0.6], [0, 0, 0]);
+
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  pmrem.compileEquirectangularShader();
+  const rt = pmrem.fromScene(detachedScene, 0.045);
 
   pmrem.dispose();
   for (const d of disposables) d.dispose();

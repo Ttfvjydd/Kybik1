@@ -1,6 +1,5 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 
@@ -8,8 +7,21 @@ const METAL_TEX_COLOR = '/assets/aistudio/Metal049A_1K-JPG_Color_cd7c77ce.jpg';
 const METAL_TEX_NORMAL = '/assets/aistudio/Metal049A_1K-JPG_NormalGL_ba911be8.jpg';
 const METAL_TEX_ROUGHNESS = '/assets/aistudio/Metal049A_1K-JPG_Roughness_2a515232.jpg';
 
+const WOOD_TEX_COLOR = '/assets/aistudio/wood_table_001_diff_1k_460dd08d.jpg';
+const WOOD_TEX_NORMAL = '/assets/aistudio/wood_table_001_nor_gl_1k_9bf7ddf5.jpg';
+const WOOD_TEX_ROUGHNESS = '/assets/aistudio/wood_table_001_rough_1k_a2ca9ae8.jpg';
+
 interface LoadedPbrSet {
   map: THREE.Texture | null;
+  normalMap: THREE.Texture;
+  roughnessMap: THREE.Texture;
+  dispose: () => void;
+}
+
+interface LoadedWoodPbrSet {
+  bodyMap: THREE.Texture;
+  tileMap: THREE.CanvasTexture;
+  whiteMap: THREE.CanvasTexture;
   normalMap: THREE.Texture;
   roughnessMap: THREE.Texture;
   dispose: () => void;
@@ -88,6 +100,7 @@ import { computeZoomDistance, TouchPinchTracker } from './touchPinch';
 import {
   GLASS_USE_TRANSMISSION,
   attachGlassBodyShader,
+  createBalancedStudioEnvMap,
   createGlassDistortionNormalMap,
   createGlassSoftboxEnvMap,
 } from './opticalGlass';
@@ -511,6 +524,7 @@ export class CubeRenderer {
   private woodPbr: WoodPbrSet;
   private brushedPbr: PbrTextureSet;
   private realMetalPbr: LoadedPbrSet | null = null;
+  private realWoodPbr: LoadedWoodPbrSet | null = null;
   private realHdrEnvRT: THREE.WebGLRenderTarget | null = null;
   private coreMetalPbr: PbrTextureSet;
   private tileAoTex: THREE.CanvasTexture;
@@ -522,6 +536,7 @@ export class CubeRenderer {
   private keyLight!: THREE.DirectionalLight;
   private fillLight!: THREE.DirectionalLight;
   private rimLight!: THREE.DirectionalLight;
+  private bottomLight!: THREE.DirectionalLight;
   private floorMat!: THREE.MeshStandardMaterial;
   private plinthMat!: THREE.MeshStandardMaterial;
   private trimMat!: THREE.MeshStandardMaterial;
@@ -597,12 +612,10 @@ export class CubeRenderer {
     this.scene.background = new THREE.Color(initialTheme.bgHex);
     this.scene.fog = null;
 
-    // Studio environment reflection (critical for crystal glass & machined core metals)
-    const pmremGenerator = new THREE.PMREMGenerator(this.renderer);
-    this.envRT = pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
+    // Balanced 360° studio environment reflection (soft overhead, wide side wraps, bottom bounce)
+    this.envRT = createBalancedStudioEnvMap(this.renderer);
     this.scene.environment = this.envRT.texture;
-    this.scene.environmentIntensity = 0.3;
-    pmremGenerator.dispose();
+    this.scene.environmentIntensity = 0.52;
 
     const aspect = width / height;
     this.camera = new THREE.PerspectiveCamera(34, aspect, 0.1, 120);
@@ -616,7 +629,7 @@ export class CubeRenderer {
     this.controls.enablePan = false;
     this.controls.enableDamping = !this.isSoftwareGl;
     this.controls.dampingFactor = 0.07;
-    this.controls.minDistance = 4.2;
+    this.controls.minDistance = 3.8;
     this.controls.maxDistance = 28.0;
     this.controls.zoomSpeed = 1.15;
     this.controls.maxPolarAngle = Math.PI * 0.88;
@@ -773,19 +786,19 @@ export class CubeRenderer {
     });
     this.scene.add(new THREE.Mesh(skyGeo, this.skyMat));
 
-    // Theme-reactive studio three-point lighting rig
+    // Balanced 360° studio lighting rig (tamed overhead key, bright eye-level side fills, dedicated underside bounce)
     this.hemiLight = new THREE.HemisphereLight(
       new THREE.Color(initialTheme.hemiSkyHex),
-      new THREE.Color(initialTheme.hemiGroundHex),
-      initialTheme.hemiIntensity,
+      new THREE.Color(initialTheme.hemiGroundHex).lerp(new THREE.Color('#c6d2e2'), 0.58),
+      Math.max(initialTheme.hemiIntensity, 0.72),
     );
     this.scene.add(this.hemiLight);
 
     this.keyLight = new THREE.DirectionalLight(
       new THREE.Color(initialTheme.keyHex),
-      initialTheme.keyIntensity,
+      initialTheme.keyIntensity * 0.78,
     );
-    this.keyLight.position.set(7.5, 11.5, 8.5);
+    this.keyLight.position.set(7.5, 7.6, 8.8);
     if (!this.isSoftwareGl) {
       this.keyLight.castShadow = true;
       this.keyLight.shadow.mapSize.set(1024, 1024);
@@ -803,17 +816,24 @@ export class CubeRenderer {
 
     this.fillLight = new THREE.DirectionalLight(
       new THREE.Color(initialTheme.fillHex),
-      initialTheme.fillIntensity,
+      Math.max(initialTheme.fillIntensity * 1.45, 0.95),
     );
-    this.fillLight.position.set(-8.0, 4.0, 5.0);
+    this.fillLight.position.set(-9.5, 1.4, 5.8);
     this.scene.add(this.fillLight);
 
     this.rimLight = new THREE.DirectionalLight(
       new THREE.Color(initialTheme.rimHex),
-      initialTheme.rimIntensity,
+      Math.max(initialTheme.rimIntensity * 1.32, 0.9),
     );
-    this.rimLight.position.set(-4.0, 6.5, -9.0);
+    this.rimLight.position.set(6.4, 1.2, -9.2);
     this.scene.add(this.rimLight);
+
+    this.bottomLight = new THREE.DirectionalLight(
+      new THREE.Color('#dbe6f5'),
+      0.88,
+    );
+    this.bottomLight.position.set(1.2, -9.5, 3.8);
+    this.scene.add(this.bottomLight);
 
     // High-resolution multi-channel PBR texture sets (1024x1024 domain-warped FBM atlas for wood)
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
@@ -837,6 +857,7 @@ export class CubeRenderer {
 
     // Async real PBR textures & studio HDRI (progressive upgrade with zero-flash procedural fallbacks)
     this.loadRealMetalTextures(maxAniso);
+    this.loadRealWoodTextures(maxAniso);
     this.loadStudioHdri();
 
     // Outer body material (strictly FrontSide, NormalBlending; shared across all cubies)
@@ -1011,14 +1032,16 @@ export class CubeRenderer {
     this.skyMat.uniforms.accentColor.value.set(theme.accentHex);
     this.skyMat.uniforms.skyStyle.value = theme.skyStyle;
     this.hemiLight.color.set(theme.hemiSkyHex);
-    this.hemiLight.groundColor.set(theme.hemiGroundHex);
-    this.hemiLight.intensity = theme.hemiIntensity;
+    this.hemiLight.groundColor.set(theme.hemiGroundHex).lerp(new THREE.Color('#c6d2e2'), 0.58);
+    this.hemiLight.intensity = Math.max(theme.hemiIntensity, 0.72);
     this.keyLight.color.set(theme.keyHex);
-    this.keyLight.intensity = theme.keyIntensity;
+    this.keyLight.intensity = theme.keyIntensity * 0.78;
     this.fillLight.color.set(theme.fillHex);
-    this.fillLight.intensity = theme.fillIntensity;
+    this.fillLight.intensity = Math.max(theme.fillIntensity * 1.45, 0.95);
     this.rimLight.color.set(theme.rimHex);
-    this.rimLight.intensity = theme.rimIntensity;
+    this.rimLight.intensity = Math.max(theme.rimIntensity * 1.32, 0.9);
+    this.bottomLight.color.set('#dbe6f5').lerp(new THREE.Color(theme.fillHex), 0.25);
+    this.bottomLight.intensity = Math.max(0.8, theme.fillIntensity * 1.15);
     this.floorMat.color.set(theme.floorHex);
     this.plinthMat.color.set(theme.plinthHex);
     this.trimMat.color.set(theme.trimHex);
@@ -1069,6 +1092,117 @@ export class CubeRenderer {
       })
       .catch(() => {
         // Keep procedural brushedPbr fallback silently
+      });
+  }
+
+  private buildNormalizedWoodGrainTexture(
+    sourceImg: HTMLImageElement | ImageBitmap,
+    minLum: number,
+    maxAniso: number,
+    warmTint: [number, number, number],
+  ): THREE.CanvasTexture {
+    const size = 512;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d')!;
+    ctx.drawImage(sourceImg as CanvasImageSource, 0, 0, size, size);
+    const imgData = ctx.getImageData(0, 0, size, size);
+    const d = imgData.data;
+
+    // Sample true luminance range of the walnut photo so cathedral grain stays bold
+    let lo = 1.0;
+    let hi = 0.0;
+    for (let i = 0; i < d.length; i += 4) {
+      const lum = (0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]) / 255;
+      if (lum < lo) lo = lum;
+      if (lum > hi) hi = lum;
+    }
+    const span = Math.max(0.08, hi - lo);
+    const outSpan = 1.0 - minLum;
+    for (let i = 0; i < d.length; i += 4) {
+      const lum = (0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]) / 255;
+      const norm = Math.min(1, Math.max(0, (lum - lo) / span));
+      // Gentle S-curve deepens dark growth rings while keeping base wood vivid for stain colors
+      const shaped = Math.pow(norm, 0.72);
+      const val = minLum + shaped * outSpan;
+      d[i] = Math.round(Math.min(255, val * warmTint[0] * 255));
+      d[i + 1] = Math.round(Math.min(255, val * warmTint[1] * 255));
+      d[i + 2] = Math.round(Math.min(255, val * warmTint[2] * 255));
+      d[i + 3] = 255;
+    }
+    ctx.putImageData(imgData, 0, 0);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = maxAniso;
+    tex.needsUpdate = true;
+    return tex;
+  }
+
+  private loadRealWoodTextures(maxAniso: number): void {
+    const loader = new THREE.TextureLoader();
+    const configure = (tex: THREE.Texture, colorSpace: THREE.ColorSpace) => {
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.colorSpace = colorSpace;
+      tex.anisotropy = maxAniso;
+      tex.needsUpdate = true;
+      return tex;
+    };
+
+    Promise.all([
+      loader.loadAsync(WOOD_TEX_COLOR),
+      loader.loadAsync(WOOD_TEX_NORMAL),
+      loader.loadAsync(WOOD_TEX_ROUGHNESS),
+    ])
+      .then(([bodyMap, normalMap, roughnessMap]) => {
+        if (this.disposed) {
+          bodyMap.dispose();
+          normalMap.dispose();
+          roughnessMap.dispose();
+          return;
+        }
+        configure(bodyMap, THREE.SRGBColorSpace);
+        configure(normalMap, THREE.NoColorSpace);
+        configure(roughnessMap, THREE.NoColorSpace);
+
+        // Derive bright neutral grain overlays straight from the walnut photo so stained colors stay vivid
+        const tileMap = this.buildNormalizedWoodGrainTexture(
+          bodyMap.image as HTMLImageElement,
+          0.52,
+          maxAniso,
+          [1.0, 0.98, 0.94],
+        );
+        const whiteMap = this.buildNormalizedWoodGrainTexture(
+          bodyMap.image as HTMLImageElement,
+          0.7,
+          maxAniso,
+          [1.0, 0.96, 0.89],
+        );
+
+        this.realWoodPbr = {
+          bodyMap,
+          tileMap,
+          whiteMap,
+          normalMap,
+          roughnessMap,
+          dispose: () => {
+            bodyMap.dispose();
+            tileMap.dispose();
+            whiteMap.dispose();
+            normalMap.dispose();
+            roughnessMap.dispose();
+          },
+        };
+        if (this.activeSkinId === 'wood') {
+          this.setSkin(this.activeSkinId);
+        }
+      })
+      .catch(() => {
+        // Keep procedural woodPbr fallback silently
       });
   }
 
@@ -1143,11 +1277,30 @@ export class CubeRenderer {
     // - Other skins: unchanged
     const isMetallic = skin.id === 'metallic';
     const hasRealMetal = isMetallic && this.realMetalPbr !== null;
+    const hasRealWood = isWood && this.realWoodPbr !== null;
     const bodyPbr = isGlass || isWood ? null : this.resolvePbrSet(skin.bodyTexture);
-    const bodyNormal = isGlass ? this.glassNormalTex : isWood ? this.woodPbr.normalMap : (bodyPbr?.normalMap ?? null);
+    const bodyNormal = isGlass
+      ? this.glassNormalTex
+      : isWood
+        ? hasRealWood
+          ? this.realWoodPbr!.normalMap
+          : this.woodPbr.normalMap
+        : (bodyPbr?.normalMap ?? null);
     const bodyBump = null;
-    const bodyRoughMap = isGlass ? null : isWood ? this.woodPbr.bodyRoughnessMap : (bodyPbr?.roughnessMap ?? null);
-    const bodyAlbedoMap = isGlass ? null : isWood ? this.woodPbr.map : (bodyPbr?.map ?? null);
+    const bodyRoughMap = isGlass
+      ? null
+      : isWood
+        ? hasRealWood
+          ? this.realWoodPbr!.roughnessMap
+          : this.woodPbr.bodyRoughnessMap
+        : (bodyPbr?.roughnessMap ?? null);
+    const bodyAlbedoMap = isGlass
+      ? null
+      : isWood
+        ? hasRealWood
+          ? this.realWoodPbr!.bodyMap
+          : this.woodPbr.map
+        : (bodyPbr?.map ?? null);
     const studioEnvTex = this.realHdrEnvRT ? this.realHdrEnvRT.texture : this.glassEnvRT.texture;
     const bodyEnvMap = isGlass ? studioEnvTex : isMetallic && this.realHdrEnvRT ? this.realHdrEnvRT.texture : null;
     const bodyTransmission = isGlass && GLASS_USE_TRANSMISSION ? 1.0 : 0.0;
@@ -1163,19 +1316,22 @@ export class CubeRenderer {
 
     const bodyNormStrength = isGlass
       ? 0.05
-      : isWood
-        ? 0.62
-        : skin.bodyTexture === 'carbon'
-          ? 0.5
-          : hasRealMetal
-            ? 0.85
-            : skin.bodyTexture === 'brushed'
-              ? 0.42
-              : 0.24;
+      : hasRealWood
+        ? 0.9
+        : isWood
+          ? 0.62
+          : skin.bodyTexture === 'carbon'
+            ? 0.5
+            : hasRealMetal
+              ? 0.85
+              : skin.bodyTexture === 'brushed'
+                ? 0.42
+                : 0.24;
 
     this.bodyMaterial.side = THREE.FrontSide;
     this.bodyMaterial.blending = THREE.NormalBlending;
-    this.bodyMaterial.color.set(skin.bodyHex);
+    // Tint real dark walnut texture warmly near white so we don't double-darken the photo
+    this.bodyMaterial.color.set(hasRealWood ? '#ebd0b3' : skin.bodyHex);
     this.bodyMaterial.emissive.set(skin.bodyEmissive ?? '#000000');
     this.bodyMaterial.emissiveIntensity = skin.bodyEmissiveIntensity ?? 0;
     this.bodyMaterial.roughness = isWood ? 1.0 : hasRealMetal ? 1.0 : isGlass ? skin.bodyRoughness : skin.bodyRoughness;
@@ -1192,10 +1348,10 @@ export class CubeRenderer {
     this.bodyMaterial.transparent = bodyTrans;
     this.bodyMaterial.opacity = isGlass && !GLASS_USE_TRANSMISSION ? (skin.bodyOpacity ?? 0.09) : 1.0;
     this.bodyMaterial.depthWrite = !bodyTrans;
-    this.bodyMaterial.clearcoat = isGlass ? 1.0 : isWood ? 0.06 : isNeon ? 0.55 : hasRealMetal ? 0.24 : skin.bodyTexture === 'carbon' ? 0.14 : 0.0;
-    this.bodyMaterial.clearcoatRoughness = isGlass ? 0.03 : isWood ? 0.56 : isNeon ? 0.18 : hasRealMetal ? 0.22 : skin.bodyTexture === 'carbon' ? 0.38 : 0.1;
+    this.bodyMaterial.clearcoat = isGlass ? 1.0 : hasRealWood ? 0.14 : isWood ? 0.06 : isNeon ? 0.55 : hasRealMetal ? 0.24 : skin.bodyTexture === 'carbon' ? 0.14 : 0.0;
+    this.bodyMaterial.clearcoatRoughness = isGlass ? 0.03 : hasRealWood ? 0.42 : isWood ? 0.56 : isNeon ? 0.18 : hasRealMetal ? 0.22 : skin.bodyTexture === 'carbon' ? 0.38 : 0.1;
     this.bodyMaterial.iridescence = 0.0;
-    this.bodyMaterial.envMapIntensity = isGlass ? 0.88 : isWood ? 0.22 : isMetallic ? 1.0 : 0.78;
+    this.bodyMaterial.envMapIntensity = isGlass ? 0.88 : hasRealWood ? 0.46 : isWood ? 0.22 : isMetallic ? 1.0 : 0.78;
     if (bodyNeedsUpdate) this.bodyMaterial.needsUpdate = true;
 
     // Disable opaque shadow casting/receiving on glass shells to avoid extra cost/artifacts
@@ -1219,15 +1375,27 @@ export class CubeRenderer {
       : skin.stickerTexture
         ? this.resolvePbrSet(skin.stickerTexture)
         : this.stickerPbr;
-    const stickerNormal = isGlass ? null : isWood ? this.woodPbr.normalMap : (stickerPbr?.normalMap ?? null);
+    const stickerNormal = isGlass
+      ? null
+      : isWood
+        ? hasRealWood
+          ? this.realWoodPbr!.normalMap
+          : this.woodPbr.normalMap
+        : (stickerPbr?.normalMap ?? null);
     const stickerBump = null;
-    const stickerRoughMap = isGlass ? null : isWood ? this.woodPbr.tileRoughnessMap : (stickerPbr?.roughnessMap ?? null);
+    const stickerRoughMap = isGlass
+      ? null
+      : isWood
+        ? hasRealWood
+          ? this.realWoodPbr!.roughnessMap
+          : this.woodPbr.tileRoughnessMap
+        : (stickerPbr?.roughnessMap ?? null);
     const stickerEnvMap = isGlass ? studioEnvTex : isMetallic && this.realHdrEnvRT ? this.realHdrEnvRT.texture : null;
     const stickerAoMap = this.tileAoTex;
     const stickerAoIntensity = isGlass
       ? 0.44
       : isWood
-        ? 0.58
+        ? 0.52
         : skin.stickerTexture === 'carbon'
           ? 0.5
           : skin.stickerTexture === 'brushed'
@@ -1235,15 +1403,17 @@ export class CubeRenderer {
             : 0.46;
     const stickerTrans = Boolean(skin.stickerTransparent);
     const stickerOpacity = stickerTrans ? (skin.stickerOpacity ?? 0.78) : 1.0;
-    const stickerNormStrength = isWood
-      ? 0.72
-      : skin.stickerTexture === 'carbon'
-        ? 0.46
-        : hasRealMetal
-          ? 0.65
-          : skin.stickerTexture === 'brushed'
-            ? 0.38
-            : 0.18;
+    const stickerNormStrength = hasRealWood
+      ? 0.85
+      : isWood
+        ? 0.72
+        : skin.stickerTexture === 'carbon'
+          ? 0.46
+          : hasRealMetal
+            ? 0.65
+            : skin.stickerTexture === 'brushed'
+              ? 0.38
+              : 0.18;
 
     for (const [key, mat] of Object.entries(this.stickerMaterials)) {
       const extKey = key as ExtendedStickerColor;
@@ -1260,9 +1430,13 @@ export class CubeRenderer {
       const tileAlbedoMap = isGlass
         ? null
         : isWood
-          ? key === 'white'
-            ? this.woodPbr.whiteMap
-            : this.woodPbr.map
+          ? hasRealWood
+            ? key === 'white'
+              ? this.realWoodPbr!.whiteMap
+              : this.realWoodPbr!.tileMap
+            : key === 'white'
+              ? this.woodPbr.whiteMap
+              : this.woodPbr.map
           : (stickerPbr?.map ?? null);
       const needsUpdate =
         mat.map !== tileAlbedoMap ||
@@ -2226,6 +2400,19 @@ export class CubeRenderer {
     this.pointerNdc.y = -((clientY - rect.top) / Math.max(rect.height, 1)) * 2 + 1;
   }
 
+  /**
+   * Returns true when the camera is zoomed in closely enough that single-finger drags
+   * directly on the puzzle surface should orbit the camera for close inspection instead of turning layers.
+   */
+  private isCloseInspectZoom(): boolean {
+    const dist = this.camera.position.distanceTo(this.controls.target);
+    const aspect = Math.max(this.camera.aspect, 0.35);
+    const basePos = getBaseCameraPos(this.shape, 'playing');
+    const fitScale = aspect < 1 ? Math.min(1.65, 1.02 / aspect) : 1.0;
+    const threshold = basePos.length() * fitScale * 0.72;
+    return dist <= threshold;
+  }
+
   private handlePointerDown = (e: PointerEvent): void => {
     const isTouch = e.pointerType === 'touch';
     if (isTouch) {
@@ -2246,6 +2433,12 @@ export class CubeRenderer {
       this.activeRot ||
       this.moveQueue.length > 0
     ) {
+      return;
+    }
+
+    // Close-up inspect mode: when zoomed in near the puzzle, 1-finger drag orbits even over stickers
+    if (this.isCloseInspectZoom()) {
+      this.controls.enabled = true;
       return;
     }
 
@@ -3077,6 +3270,8 @@ export class CubeRenderer {
     this.brushedPbr.dispose();
     this.realMetalPbr?.dispose();
     this.realMetalPbr = null;
+    this.realWoodPbr?.dispose();
+    this.realWoodPbr = null;
     this.realHdrEnvRT = null;
     this.coreMetalPbr.dispose();
     this.tileAoTex.dispose();
